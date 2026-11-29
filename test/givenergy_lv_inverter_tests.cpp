@@ -63,11 +63,10 @@ class GivEnergyLvInverter : public ::testing::Test {
     // A real pack voltage, so update_values() marks the module ready to reply. Tests that care
     // about the not-ready state override this back to 0 before constructing the inverter.
     datalayer.battery.status.voltage_dV = 520;
-    // A normal mid-charge cell voltage, below the taper (see ChargeTaper* tests below): without
-    // this, DataLayer's cell_max_voltage_mV default of 3700 mV would taper HR26 to 0 in every
-    // test here that doesn't set the aggregate cell voltages itself. cell_min_voltage_mV also
-    // defaults to 3700 mV, which is above cell_max here and would leave every test with an
-    // unrealistic inverted pack, so give it a matching normal value too.
+    // A normal mid-charge cell voltage: DataLayer's cell_max_voltage_mV default of 3700 mV is at
+    // the very top of what the inverter accepts, which no pack shows in normal running.
+    // cell_min_voltage_mV also defaults to 3700 mV, which is above cell_max here and would leave
+    // every test with an unrealistic inverted pack, so give it a matching normal value too.
     datalayer.aggregate.cell_max_voltage_mV = 3300;
     datalayer.aggregate.cell_min_voltage_mV = 3280;
     // The battery allows 80 A each way: a zero limit means the battery side has stopped that
@@ -257,38 +256,19 @@ TEST_F(GivEnergyLvInverter, LimitsAreCappedAt90A) {
   EXPECT_EQ(s.discharge_limit_cA, 9000);
 }
 
-TEST_F(GivEnergyLvInverter, ChargeTaperFollowsTheHighestCell) {
-  datalayer.aggregate.max_charge_current_dA = 1000;  // 100 A, capped to 9000 before any taper
-  datalayer.aggregate.cell_max_voltage_mV = 3400;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 9000);
-  datalayer.aggregate.cell_max_voltage_mV = 3450;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 9000);
-  datalayer.aggregate.cell_max_voltage_mV = 3500;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 4650);
-  datalayer.aggregate.cell_max_voltage_mV = 3549;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 387);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 300);
-  datalayer.aggregate.cell_max_voltage_mV = 3599;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 300);
-  datalayer.aggregate.cell_max_voltage_mV = 3600;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 0);
+TEST_F(GivEnergyLvInverter, TheHighestCellAloneNeitherLimitsChargeNorRaisesBit2) {
+  datalayer.aggregate.max_charge_current_dA = 700;
   datalayer.aggregate.cell_max_voltage_mV = 3650;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().charge_limit_cA, 0);
+  const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.charge_limit_cA, 7000);
+  EXPECT_EQ(s.alarms, 0u);
 }
 
-TEST_F(GivEnergyLvInverter, ChargeTaperNeverRaisesTheBatteryLimit) {
-  datalayer.aggregate.max_charge_current_dA = 20;  // 2.0 A: well under even the untapered limit
-  datalayer.aggregate.cell_max_voltage_mV = 3500;  // deep in the taper band, but that's moot here
-  const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
-  EXPECT_EQ(s.charge_limit_cA, 200);
-}
-
-TEST_F(GivEnergyLvInverter, ChargeTaperLeavesDischargeAlone) {
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // taper would zero HR26, but not HR27
-  datalayer.aggregate.max_discharge_current_dA = 800;
-  const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+TEST_F(GivEnergyLvInverter, TheLowestCellAloneRaisesNoBit3) {
+  datalayer.aggregate.cell_min_voltage_mV = 2500;
+  const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.discharge_limit_cA, 8000);
+  EXPECT_EQ(s.alarms & 0x0008, 0u);
 }
 
 TEST_F(GivEnergyLvInverter, FaultStopsChargeAndDischarge) {
@@ -307,13 +287,6 @@ TEST_F(GivEnergyLvInverter, OverVoltageAlarmOnFault) {
   EXPECT_EQ(s.alarms, 0x000C);
 }
 
-TEST_F(GivEnergyLvInverter, OverVoltageAlarmAtTheCellStop) {
-  datalayer.aggregate.cell_max_voltage_mV = 3599;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms & 0x0004, 0u);
-  datalayer.aggregate.cell_max_voltage_mV = 3600;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms & 0x0004, 0x0004u);
-}
-
 TEST_F(GivEnergyLvInverter, OverVoltageAlarmAtTheUserCeiling) {
   datalayer.battery_settings.user_set_voltage_limits_active = true;
   datalayer.battery_settings.max_user_set_charge_voltage_dV = 564;
@@ -325,13 +298,6 @@ TEST_F(GivEnergyLvInverter, OverVoltageAlarmAtTheUserCeiling) {
   datalayer.battery_settings.user_set_voltage_limits_active = false;
   datalayer.aggregate.voltage_dV = 570;
   EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms & 0x0004, 0u);
-}
-
-TEST_F(GivEnergyLvInverter, UnderVoltageAlarmAtTheLowCellStop) {
-  datalayer.aggregate.cell_min_voltage_mV = 2901;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms & 0x0008, 0u);
-  datalayer.aggregate.cell_min_voltage_mV = 2900;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms & 0x0008, 0x0008u);
 }
 
 // The battery's own BMS (or Battery-Emulator's safety layer acting on its voltage limit or the user
@@ -481,10 +447,10 @@ TEST_F(GivEnergyLvCauses, HardStopBitsAlsoGoOutForStopsWithoutAVoltageCause) {
 
 TEST_F(GivEnergyLvCauses, CausesGoOutBesideTheVoltageBits) {
   causes().charge_over_temperature = true;
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // the module's own cell stop
+  datalayer.aggregate.max_charge_current_dA = 0;
   EXPECT_EQ(alarms(), 0x0024u);
-  datalayer.aggregate.cell_max_voltage_mV = 3300;
-  datalayer.aggregate.cell_min_voltage_mV = 2900;  // the module's own low-cell stop
+  datalayer.aggregate.max_charge_current_dA = 800;
+  datalayer.aggregate.max_discharge_current_dA = 0;
   EXPECT_EQ(alarms(), 0x0028u);
 }
 
@@ -545,8 +511,8 @@ TEST_F(GivEnergyLvCauses, CauseBitsAppearOnTheWire) {
 //
 // At 100% SoC the safety layer zeroes the charge limit (EVENT_BATTERY_FULL). The G3 stops charging
 // 30 s after HR21 reads 100 on its own, so that alone sends HR26 = 0 without HR20 bit 2. Bit 2
-// still goes out for a fault, the cell stop, the user's ceiling, an over-voltage the safety layer
-// sees, and a BMS that stops charging itself.
+// still goes out for a fault, the user's ceiling, an over-voltage the safety layer sees, and a BMS
+// that stops charging itself.
 
 namespace {
 
@@ -559,7 +525,7 @@ class GivEnergyLvFullSoc : public GivEnergyLvInverter {
     datalayer.aggregate.voltage_dV = 546;
     datalayer.aggregate.reported_soc = 10000;                 // HR21 = 100
     datalayer.aggregate.max_charge_current_dA = 0;            // the safety layer's "battery full" rule
-    datalayer.aggregate.cell_max_voltage_mV = 3445;           // a full LFP pack at rest, nowhere near the stop
+    datalayer.aggregate.cell_max_voltage_mV = 3445;           // a full LFP pack at rest
     datalayer.battery.status.bms_max_charge_power_W = 13650;  // the BMS itself still allows 25 A
   }
   void TearDown() override { reset_all_events(); }
@@ -577,13 +543,6 @@ TEST_F(GivEnergyLvFullSoc, AFullSocAloneStopsChargeWithoutTheAlarm) {
   EXPECT_EQ(s.charge_limit_cA, 0);
   EXPECT_EQ(s.discharge_limit_cA, 8000);
   EXPECT_EQ(s.alarms, 0u);
-}
-
-TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesAtTheCellStop) {
-  datalayer.aggregate.cell_max_voltage_mV = 3599;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0u);
-  datalayer.aggregate.cell_max_voltage_mV = 3600;
-  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0x0004u);
 }
 
 TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesAtTheUserCeiling) {
@@ -925,140 +884,6 @@ TEST(GivEnergyLvEvents, TheLockoutPutsTheEmulatorIntoFault) {
   reset_all_events();
 }
 
-// ---- Charge taper latch ----
-//
-// A replay of a real GivEnergy battery's charge showed its BMS cut HR26 to 3.20 A at the LFP
-// knee and held it there through 100%, releasing only once discharge had started. These check
-// that update_values() latches the taper the same way, and releases it again once the highest
-// cell falls below kTrickleRelease_mV.
-
-namespace {
-
-class GivEnergyLvTaperLatch : public GivEnergyLvInverter {
- protected:
-  void SetUp() override {
-    GivEnergyLvInverter::SetUp();
-    init_events();
-    reset_all_events();
-    datalayer.aggregate.max_charge_current_dA = 800;  // 80 A: well above the trickle
-  }
-  void TearDown() override { reset_all_events(); }
-};
-
-}  // namespace
-
-TEST_F(GivEnergyLvTaperLatch, LatchesAtTheTrickleAndReleasesOffTheTop) {
-  FakeSerial port;
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;  // the taper reaches the trickle: latch
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 300);
-
-  datalayer.aggregate.cell_max_voltage_mV = 3460;  // relaxes; unlatched, the taper alone would
-                                                   // already give 8130, above the 80 A battery
-                                                   // limit that would otherwise cap it to 8000
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 300) << "should still be latched to the trickle";
-
-  datalayer.aggregate.cell_max_voltage_mV = 3410;  // still at or above the release threshold
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 300);
-
-  datalayer.aggregate.cell_max_voltage_mV = 3390;  // below kTrickleRelease_mV: released
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 8000);  // back to the battery limit
-}
-
-TEST_F(GivEnergyLvTaperLatch, DoesNotLatchBeforeTheTrickle) {
-  FakeSerial port;
-  datalayer.aggregate.max_charge_current_dA = 1000;  // 100 A, capped to 9000 before any taper
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3520;  // short of kTaperEnd_mV: no latch yet
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 2910);
-
-  datalayer.aggregate.cell_max_voltage_mV = 3460;  // relaxes further, never having reached it
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 8130) << "latched without ever reaching the trickle";
-}
-
-TEST_F(GivEnergyLvTaperLatch, StopStillWinsWhileLatched) {
-  FakeSerial port;
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;  // engage the latch
-  inverter.update_values();
-  ASSERT_EQ(inverter.snapshot().charge_limit_cA, 300);
-
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // the cell stop still wins over the latch
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 0);
-}
-
-TEST_F(GivEnergyLvTaperLatch, BatteryLimitLowerThanTheTrickleStillWins) {
-  FakeSerial port;
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;  // engage the latch
-  inverter.update_values();
-  ASSERT_EQ(inverter.snapshot().charge_limit_cA, 300);
-
-  datalayer.aggregate.max_charge_current_dA = 20;  // 2.0 A: below even the trickle
-  inverter.update_values();                        // still latched, the cell hasn't moved
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 200);
-}
-
-TEST_F(GivEnergyLvTaperLatch, HoldsTheLatchStateWhileDataIsStale) {
-  FakeSerial port;
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;  // engage the latch
-  inverter.update_values();
-  ASSERT_EQ(inverter.snapshot().charge_limit_cA, 300);
-
-  datalayer.battery.status.CAN_battery_still_alive = 0;  // stale, before safety.cpp raises the event
-  datalayer.aggregate.cell_max_voltage_mV = 3390;        // would release the latch, but it's stale
-  inverter.update_values();
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 300) << "advanced the latch on stale data";
-
-  datalayer.battery.status.CAN_battery_still_alive = CAN_STILL_ALIVE;  // live again
-  inverter.update_values();  // the cell is already below the release threshold
-  EXPECT_EQ(inverter.snapshot().charge_limit_cA, 8000);
-}
-
-TEST_F(GivEnergyLvTaperLatch, WireReplyCarriesTheLatchedTrickle) {
-  FakeSerial port;
-  GivEnergyLvRs485Inverter inverter(port);
-  datalayer.aggregate.cell_max_voltage_mV = 3550;  // engage the latch
-  inverter.update_values();
-  datalayer.aggregate.cell_max_voltage_mV = 3460;  // relaxed, but still latched
-  inverter.update_values();
-
-  port.feed(kHrPoll);
-  inverter.receive();
-  set_millis64(millis64() + 75);
-  inverter.receive();
-  ASSERT_EQ(port.tx.size(), 61u);
-  EXPECT_EQ(port.tx[3 + 52], 0x01);  // HR26 = 300 (3.00 A), not the unlatched ~8130
-  EXPECT_EQ(port.tx[3 + 53], 0x2C);
-}
-
-TEST_F(GivEnergyLvTaperLatch, AFreshInstanceStartsUnlatched) {
-  FakeSerial port1;
-  datalayer.aggregate.max_charge_current_dA = 1000;  // 100 A, capped to 9000 before any taper
-  {
-    GivEnergyLvRs485Inverter inverter(port1);
-    datalayer.aggregate.cell_max_voltage_mV = 3550;  // engage the latch
-    inverter.update_values();
-    datalayer.aggregate.cell_max_voltage_mV = 3460;  // relaxed, but still latched
-    inverter.update_values();
-    ASSERT_EQ(inverter.snapshot().charge_limit_cA, 300);
-  }
-
-  // A restart: a fresh instance sees the same relaxed cell with no memory of the old latch.
-  FakeSerial port2;
-  GivEnergyLvRs485Inverter fresh(port2);
-  fresh.update_values();  // cell_max_voltage_mV is still 3460 from above
-  EXPECT_EQ(fresh.snapshot().charge_limit_cA, 8130) << "a restart should not inherit the latch";
-}
-
 // ---- Calibration guard ----
 //
 // During a GivEnergy battery calibration the inverter holds both current limits at 8 A or more,
@@ -1389,29 +1214,15 @@ TEST_F(GivEnergyLvGuard, LockoutStopsAReplyAlreadyQueued) {
   EXPECT_TRUE(port.tx.empty()) << "sent a reply queued before the lockout";
 }
 
-TEST_F(GivEnergyLvGuard, NoTripOnTheTrickleCharge) {
+TEST_F(GivEnergyLvGuard, NoTripOnALowChargeLimit) {
   FakeSerial port;
-  datalayer.aggregate.cell_max_voltage_mV = 3560;  // taper at 3 A
+  datalayer.aggregate.max_charge_current_dA = 30;  // 3 A
   GivEnergyLvRs485Inverter inverter(port);
   ASSERT_EQ(inverter.snapshot().charge_limit_cA, 300);
   datalayer.aggregate.current_dA = 30;
   inverter.update_values();
   run(inverter, port, 600);
   datalayer.aggregate.current_dA = 50;  // 5 A: still within the 2 A margin
-  run(inverter, port, 600);
-  EXPECT_EQ(inverter.guard(), Guard::Normal);
-}
-
-TEST_F(GivEnergyLvGuard, NoTripAtTheCeilingWhileTheChargeDecays) {
-  FakeSerial port;
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // HR26 = 0 and HR20 bit 2
-  GivEnergyLvRs485Inverter inverter(port);
-  ASSERT_EQ(inverter.snapshot().charge_limit_cA, 0);
-  ASSERT_EQ(inverter.snapshot().alarms & 0x0004, 0x0004);
-  for (int s = 0; s <= 20; s++) {
-    datalayer.aggregate.current_dA = static_cast<int16_t>(300 - 15 * s);  // 30 A down to 0 in 20 s
-    run(inverter, port, 1);
-  }
   run(inverter, port, 600);
   EXPECT_EQ(inverter.guard(), Guard::Normal);
 }
@@ -1455,7 +1266,7 @@ TEST_F(GivEnergyLvGuard, NoTripWhenTheBatteryStopsChargeAndTheChargeDecays) {
 
 TEST_F(GivEnergyLvGuard, NoTripOnDischargeWhileReportingFull) {
   FakeSerial port;
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // HR20 bit 2, as a real battery sent it
+  datalayer.aggregate.max_charge_current_dA = 0;  // HR26 = 0 and HR20 bit 2
   GivEnergyLvRs485Inverter inverter(port);
   datalayer.aggregate.current_dA = -200;
   run(inverter, port, 600);
@@ -1510,9 +1321,9 @@ TEST_F(GivEnergyLvGuard, AZeroChargeLimitIsReportedAsFullForTheGuard) {
   EXPECT_EQ(event(EVENT_INVERTER_LIMITS_IGNORED).data, 4);  // trigger D
 }
 
-TEST_F(GivEnergyLvGuard, AfterFullWinsOverTheChargeLimitAtTheCeiling) {
+TEST_F(GivEnergyLvGuard, AfterFullWinsOverTheChargeLimit) {
   FakeSerial port;
-  datalayer.aggregate.cell_max_voltage_mV = 3600;  // HR26 = 0 and HR20 bit 2: A and D both hold
+  datalayer.aggregate.max_charge_current_dA = 0;  // HR26 = 0 and HR20 bit 2: A and D both hold
   GivEnergyLvRs485Inverter inverter(port);
   datalayer.aggregate.current_dA = 35;
   inverter.update_values();

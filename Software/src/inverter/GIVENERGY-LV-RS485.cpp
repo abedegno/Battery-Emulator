@@ -29,25 +29,6 @@ constexpr uint16_t kCellMin_mV = 2201;
 constexpr uint16_t kCellMax_mV = 3699;
 constexpr int kCells = 16;
 
-// The G3 never takes a charge voltage from the battery: it charges at whatever current HR26
-// allows until HR26 itself comes down. The real GivEnergy BMS cuts HR26 to 3.20 A near the top
-// of charge; we mirror that so an LFP pack reaches its voltage knee at low current instead of
-// letting the inverter's own ~58 V over-voltage trip do the job (it reads ~1.3 V above the pack
-// at 60 A, so a hard cutoff at full current would trip it well before the pack is actually full).
-constexpr uint16_t kTaperStart_mV = 3450;  // taper begins here: no reduction below this
-constexpr uint16_t kTaperEnd_mV = 3550;    // taper reaches the trickle rate here
-constexpr uint16_t kTrickle_cA = 300;      // 3 A trickle from kTaperEnd_mV to kCellStop_mV: lets
-                                           // the BMS balance the top cells without stalling
-constexpr uint16_t kCellStop_mV = 3600;    // charging stops here, 50 mV before the safety
-                                           // layer's cell over-voltage stop (3650 mV, which
-                                           // the Growatt LV battery module sets), so that
-                                           // one stays the backstop
-// Below this, the charge taper's latch releases (see apply_taper_latch()): mirrors a real GivEnergy
-// BMS holding 3.20 A through full; releases once the pack has clearly come off the top.
-constexpr uint16_t kTrickleRelease_mV = 3400;
-constexpr uint16_t kCellUnderStop_mV = 2900;  // LFP low-cell stop: backup to the battery's own
-                                              // discharge limit already going to 0
-
 // HR20 alarm bits, as a real GivEnergy BMS (3020 and 3022) builds them. The inverter reads bit 2 as
 // "full" (over-voltage) and bit 3 as "empty" (under-voltage). Bit 1 is a protection bit that has
 // no name yet; the module never raises it. The G3 passes the low byte to the app as battery
@@ -117,23 +98,6 @@ uint16_t clamp_cell(uint16_t mV) {
 
 uint16_t limit_cA(uint16_t dA) {
   return static_cast<uint16_t>(std::min<uint32_t>(dA * 10u, kLimitCap_cA));
-}
-
-// How far HR26 should be pulled down as the highest cell nears full, independent of what the
-// battery itself is asking for. snapshot_from_datalayer() takes the smaller of this and the
-// battery-derived limit, so the taper can only tighten HR26, never loosen it.
-uint16_t charge_taper_cA(uint16_t max_cell_mV) {
-  if (max_cell_mV >= kCellStop_mV) {
-    return 0;
-  }
-  if (max_cell_mV >= kTaperEnd_mV) {
-    return kTrickle_cA;
-  }
-  if (max_cell_mV <= kTaperStart_mV) {
-    return kLimitCap_cA;
-  }
-  return static_cast<uint16_t>(kLimitCap_cA - (max_cell_mV - kTaperStart_mV) * (kLimitCap_cA - kTrickle_cA) /
-                                                  (kTaperEnd_mV - kTaperStart_mV));
 }
 
 uint16_t saturate16(uint32_t value) {
@@ -244,7 +208,6 @@ void GivEnergyLvRs485Inverter::update_values() {
   }
   snapshot_ = snapshot_from_datalayer();
   apply_guard(snapshot_);
-  apply_taper_latch(snapshot_);
   apply_direction_latch(snapshot_);
 
   if (restart_pending_ && millis64() - restart_since_ms_ >= kRestartDelayMs) {
@@ -531,27 +494,6 @@ void GivEnergyLvRs485Inverter::apply_guard(givenergy_lv::Snapshot& s) const {
   }
 }
 
-// A replay of a real GivEnergy battery's charge showed its BMS cut HR26 to 3.20 A at the LFP
-// knee and then held it there for 3 h 43 min through 100%, before releasing it again. charge_taper_cA() alone doesn't do that: it follows the highest cell live, so as the
-// cells relax once the current drops, HR26 springs back up and invites the inverter to push
-// current into a full pack again. This latches the taper at kTrickle_cA once it gets there, and
-// holds it until the highest cell falls below kTrickleRelease_mV. Only evaluated while the
-// battery data is live (reused from the calibration guard); while it's stale, the latch just
-// keeps whatever state it was last in.
-void GivEnergyLvRs485Inverter::apply_taper_latch(givenergy_lv::Snapshot& s) {
-  if (battery_data_live()) {
-    const uint16_t max_cell_mV = datalayer.aggregate.cell_max_voltage_mV;
-    if (!taper_latched_ && max_cell_mV >= kTaperEnd_mV) {
-      taper_latched_ = true;
-    } else if (taper_latched_ && max_cell_mV < kTrickleRelease_mV) {
-      taper_latched_ = false;
-    }
-  }
-  if (taper_latched_) {
-    s.charge_limit_cA = std::min(s.charge_limit_cA, kTrickle_cA);
-  }
-}
-
 // HR19's direction bits. In 43 days of one-second captures from a real GivEnergy battery
 // (3,574,094 rows) they were never 0 or 1: only 2 (charging) or 3 (discharging), following the
 // sign of the current with no deadband, and a reading of exactly 0.00 A still carried 2 or 3. So a
@@ -592,7 +534,7 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // battery still holds it at 90 A while it cuts HR26/HR27, so only fault zeroes it too.
   if (datalayer.system.status.system_status != FAULT) {
     s.limit_cA = kLimitCap_cA;
-    s.charge_limit_cA = std::min(limit_cA(agg.max_charge_current_dA), charge_taper_cA(agg.cell_max_voltage_mV));
+    s.charge_limit_cA = limit_cA(agg.max_charge_current_dA);
     s.discharge_limit_cA = limit_cA(agg.max_discharge_current_dA);
   }
 
@@ -621,17 +563,15 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // bound to 0 outside a calibration, and to ~180 W during one, lower than the 8 A floor a zero
   // HR26 leaves; bit 3 (under-voltage) cuts discharge to 10%. Neither faults or latches. A real
   // GivEnergy battery raised bit 2 for 271 s straight after its last top-up to 57.5 V at the top of charge.
-  // Bits 2 and 3 go out for a voltage cause: this module's own cell thresholds (the taper's stop
-  // and kCellUnderStop_mV), the user's charge-voltage ceiling, and the safety layer's pack voltage
-  // checks. With kVoltageBitsForEveryStop they also go out whenever the battery side allows no
-  // charge (its BMS disabled charging or stopped sending limits, the safety layer applied a limit)
-  // or no discharge, whatever the cause, and on a fault.
+  // Bits 2 and 3 go out for a voltage cause: the user's charge-voltage ceiling (bit 2), and the
+  // safety layer's pack over- and under-voltage events. With kVoltageBitsForEveryStop they also go
+  // out whenever the battery side allows no charge (its BMS disabled charging or stopped sending
+  // limits, the safety layer applied a limit) or no discharge, whatever the cause, and on a fault.
   const bool fault = datalayer.system.status.system_status == FAULT;
   const bool user_ceiling_reached = datalayer.battery_settings.user_set_voltage_limits_active &&
                                     agg.voltage_dV >= datalayer.battery_settings.max_user_set_charge_voltage_dV;
-  const bool over_voltage =
-      agg.cell_max_voltage_mV >= kCellStop_mV || user_ceiling_reached || event_raised(EVENT_BATTERY_OVERVOLTAGE);
-  const bool under_voltage = agg.cell_min_voltage_mV <= kCellUnderStop_mV || event_raised(EVENT_BATTERY_UNDERVOLTAGE);
+  const bool over_voltage = user_ceiling_reached || event_raised(EVENT_BATTERY_OVERVOLTAGE);
+  const bool under_voltage = event_raised(EVENT_BATTERY_UNDERVOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
   if (over_voltage || (kVoltageBitsForEveryStop && (fault || battery_stops_charge))) {
