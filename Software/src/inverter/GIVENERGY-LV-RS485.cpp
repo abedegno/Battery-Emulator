@@ -522,8 +522,8 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   std::strcpy(s.serial, givenergy_lv::valid_serial(serial) ? serial : kSerial);
   s.firmware = kFirmware;
 
-  const uint32_t full_cAh = wh_to_cAh(agg.reported_total_capacity_Wh, agg.voltage_dV);
-  s.capacity_Ah = saturate16(full_cAh / 100);
+  const uint32_t scaled_cAh = wh_to_cAh(agg.reported_total_capacity_Wh, agg.voltage_dV);
+  s.capacity_Ah = saturate16(scaled_cAh / 100);
   s.status = 0x00CC;  // bits 2, 3, 6 and 7, always set on a real battery in normal running
   // Bits 0 and 1 are the direction: 2 charging, 3 discharging, following the sign of the current
   // with no deadband. A snapshot has no memory, so exactly zero gives the start value 3 here;
@@ -550,8 +550,24 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.cell_count = (cells >= 1 && cells <= kCells) ? cells : kCells;
   s.pack_voltage_mV = saturate16(agg.voltage_dV * 100u);
   s.current_mA = agg.current_dA * 100;
-  s.full_capacity_cAh = full_cAh;
-  s.design_capacity_cAh = s.full_capacity_cAh;
+  // HR11 above always carries the Wh-derived figure. When one pack reports its rated capacity,
+  // the design capacity is that rating, and the calibrated capacity shows its health: the scaled
+  // figure while SOC scaling is on, otherwise the rating times SOH. Other batteries and multi-pack
+  // installations send the Wh-derived figure for both.
+  const uint32_t rated_cAh = datalayer.battery.info.rated_capacity_cAh;
+  if (rated_cAh != 0 && datalayer.system.info.configured_batteries < 2) {
+    s.design_capacity_cAh = rated_cAh;
+    if (datalayer.battery_settings.soc_scaling_active) {
+      s.full_capacity_cAh = scaled_cAh;
+    } else if (datalayer.battery.status.soh_available) {
+      s.full_capacity_cAh = rated_cAh * datalayer.battery.status.soh_pptt / 10000;
+    } else {
+      s.full_capacity_cAh = rated_cAh;
+    }
+  } else {
+    s.design_capacity_cAh = scaled_cAh;
+    s.full_capacity_cAh = scaled_cAh;
+  }
   s.remaining_cAh = wh_to_cAh(agg.reported_remaining_capacity_Wh, agg.voltage_dV);
   s.cycles = datalayer.battery.status.cycle_count;
   s.block2_soc_pct = s.soc_pct;

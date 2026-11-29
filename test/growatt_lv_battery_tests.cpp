@@ -308,6 +308,24 @@ TEST(GrowattLvCycleCount, NoCycleCountBefore0x314) {
   EXPECT_EQ(datalayer.battery.status.cycle_count, 0);
 }
 
+// ---- Rated capacity (0x314) ----
+
+TEST(GrowattLvRatedCapacity, Frame0x314BytesTwoAndThreeAreTheRatedCapacity) {
+  datalayer = DataLayer();
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x00, 0x01}));
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);  // 0x7AA8 = 314.00 Ah
+}
+
+TEST(GrowattLvRatedCapacity, NoRatedCapacityBefore0x314) {
+  datalayer = DataLayer();
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame313());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 0u);
+}
+
 // ---- Lowest temperature (0x322) ----
 //
 // 0x313 bytes 4-5 carry one temperature (0.1C), used as the highest. 0x322 bytes 2-3 carry the

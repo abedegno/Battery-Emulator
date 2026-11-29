@@ -201,6 +201,12 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.status.remaining_capacity_Wh = ((uint32_t)remaining_cAh * (uint32_t)pack_v_cV) / 10000;
   }
 
+  // 0x314's full capacity is the pack's rated capacity, passed on as it is, without the Wh
+  // conversion above.
+  if (have_314) {
+    datalayer.battery.info.rated_capacity_cAh = full_cAh;
+  }
+
   if (have_311) {
     uint16_t cvl = cvl_dV;
     if (cvl > MAX_PACK_VOLTAGE_DV) {
