@@ -131,8 +131,14 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
       datalayer.battery.status.cell_voltages_mV[15] = read_u16_be(rx_frame, 6);
       break;
 
+    case 0x322:  // Bytes 2-3: the pack's lowest temperature (0.1 degC, signed)
+      temp_min_dC_322 = read_s16_be(rx_frame, 2);
+      have_322 = true;
+      last_322_millis = millis();
+      break;
+
     // 0x320 (manufacturer/version/date), 0x321 (update status) and the
-    // undocumented IDs some GBLI6532 packs also emit (0x322-0x330) are
+    // undocumented IDs some GBLI6532 packs also emit (0x323-0x330) are
     // currently ignored - none are needed to drive an inverter safely.
     default:
       break;
@@ -206,7 +212,12 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.info.max_design_voltage_dV = cvl;
   }
 
-  datalayer.battery.status.temperature_min_dC = temp_dC;
+  // 0x313 carries one temperature, reported as the highest. 0x322 carries the pack's lowest, which
+  // is used while it is fresh by the same rule as the other frames (no more than LIMITS_STALE_MS
+  // old and the limits not stale), so a pack that stops sending 0x322 can't leave a frozen lowest
+  // beside a live highest. Otherwise the lowest falls back to the 0x313 temperature.
+  const bool min_temp_fresh = have_322 && ((millis() - last_322_millis) <= LIMITS_STALE_MS) && !limits_stale;
+  datalayer.battery.status.temperature_min_dC = min_temp_fresh ? temp_min_dC_322 : temp_dC;
   datalayer.battery.status.temperature_max_dC = temp_dC;
 
   uint16_t cell_max = 0;

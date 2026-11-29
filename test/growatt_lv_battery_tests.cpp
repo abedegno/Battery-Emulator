@@ -308,6 +308,92 @@ TEST(GrowattLvCycleCount, NoCycleCountBefore0x314) {
   EXPECT_EQ(datalayer.battery.status.cycle_count, 0);
 }
 
+// ---- Lowest temperature (0x322) ----
+//
+// 0x313 bytes 4-5 carry one temperature (0.1C), used as the highest. 0x322 bytes 2-3 carry the
+// pack's lowest temperature (0.1C, signed). The lowest is taken from 0x322 while it is fresh, and
+// falls back to the 0x313 temperature otherwise.
+
+static CAN_frame Frame313At7_6C() {
+  return Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x4C, 0x1E, 0x64});  // 52.72V, 0A, 7.6C, 30%, 100%
+}
+
+static CAN_frame Frame322At6_7C() {
+  return Frame(0x322, {0x00, 0x4C, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E});  // lowest 6.7C
+}
+
+TEST(GrowattLvLowestTemperature, Frame0x322GivesTheLowestTemperature) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
+}
+
+TEST(GrowattLvLowestTemperature, WithoutFrame0x322MinEqualsMax) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
+}
+
+// 0x322 stops at t = 0 while 0x311 and 0x313 keep coming once a second.
+static void Feed0x322OnceThenOthersForSixSeconds(GrowattLvBattery& b) {
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  b.handle_incoming_can_frame(Frame322At6_7C());
+  for (int s = 1; s <= 6; s++) {
+    set_millis64((uint64_t)s * 1000ULL);
+    b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+    b.handle_incoming_can_frame(Frame313At7_6C());
+    b.update_values();
+    if (s == 5) {
+      EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67) << "0x322 is exactly 5 s old";
+    }
+  }
+}
+
+TEST(GrowattLvLowestTemperature, AStale0x322IsNoLongerUsed) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  Feed0x322OnceThenOthersForSixSeconds(b);
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
+  set_millis64(0);
+}
+
+TEST(GrowattLvLowestTemperature, AFresh0x322AfterStalenessIsUsedAgain) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  Feed0x322OnceThenOthersForSixSeconds(b);
+  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
+  set_millis64(0);
+}
+
+TEST(GrowattLvLowestTemperature, ASubZeroMinimumStaysNegative) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x64}));  // 0.0C
+  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4C, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}));  // lowest -5.0C
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, -50);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 0);
+}
+
 // ---- Protection causes (0x312) ----
 //
 // 0x312 bytes 0 and 1 are the protection bytes, bytes 2 and 3 the matching warnings (protocol
