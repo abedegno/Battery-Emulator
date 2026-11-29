@@ -208,11 +208,19 @@ TEST_F(GivEnergyLvInverter, StaysSilentUntilTheBatteryHasReported) {
 
   datalayer.battery.status.voltage_dV = 520;
   datalayer.aggregate.voltage_dV = 520;
-  inverter.update_values();
+  inverter.update_values();  // the first look at the voltage: not ready yet
   port.feed(kHrPoll);
   set_millis64(1100);
   inverter.receive();
   set_millis64(1175);
+  inverter.receive();
+  EXPECT_TRUE(port.tx.empty()) << "replied on the first update that saw a pack voltage";
+
+  inverter.update_values();  // the second look: ready
+  port.feed(kHrPoll);
+  set_millis64(1200);
+  inverter.receive();
+  set_millis64(1275);
   inverter.receive();
   ASSERT_EQ(port.tx.size(), 61u);
   EXPECT_EQ(port.tx[3 + 44], 0x14);  // HR22 = 5200 (52.00 V)
@@ -227,12 +235,79 @@ TEST_F(GivEnergyLvInverter, DiscardsRequestsHeardBeforeReady) {
   inverter.receive();  // parsed and discarded while not ready: never queued as a pending reply
 
   datalayer.battery.status.voltage_dV = 520;
-  inverter.update_values();
+  inverter.update_values();  // the first look at the voltage
+  inverter.update_values();  // the second: ready
   set_millis64(1075);
   inverter.receive();
   set_millis64(1081);
   inverter.receive();
   EXPECT_TRUE(port.tx.empty()) << "answered a request that arrived before the battery was ready";
+}
+
+namespace {
+// Feeds a holding-register poll at `start_ms` and returns after the turnaround has passed.
+void poll(GivEnergyLvRs485Inverter& inverter, FakeSerial& port, uint64_t start_ms) {
+  port.feed(kHrPoll);
+  set_millis64(start_ms);
+  inverter.receive();
+  set_millis64(start_ms + 75);
+  inverter.receive();
+}
+}  // namespace
+
+TEST_F(GivEnergyLvInverter, WaitsOneMoreUpdateAfterTheFirstPackVoltage) {
+  FakeSerial port;
+  datalayer.battery.status.voltage_dV = 0;
+  GivEnergyLvRs485Inverter inverter(port);
+  inverter.update_values();
+
+  // The battery module's pack voltage frame has landed, but its cell frames haven't: the cells
+  // still hold DataLayer's 3700 mV defaults, and the safety layer has blocked charge on them.
+  datalayer.battery.status.voltage_dV = 520;
+  datalayer.aggregate.voltage_dV = 520;
+  datalayer.aggregate.cell_max_voltage_mV = 3700;
+  datalayer.aggregate.cell_min_voltage_mV = 3700;
+  datalayer.aggregate.max_charge_current_dA = 0;
+  inverter.update_values();
+  poll(inverter, port, 1100);
+  EXPECT_TRUE(port.tx.empty()) << "replied on the first update that saw a pack voltage";
+
+  // One update later the cells are real and the safety layer has let charge through again.
+  datalayer.aggregate.cell_max_voltage_mV = 3300;
+  datalayer.aggregate.cell_min_voltage_mV = 3280;
+  datalayer.aggregate.max_charge_current_dA = 800;
+  inverter.update_values();
+  poll(inverter, port, 1200);
+  ASSERT_EQ(port.tx.size(), 61u);
+  EXPECT_EQ(port.tx[3 + 40], 0x00);  // HR20: no alarms
+  EXPECT_EQ(port.tx[3 + 41], 0x00);
+  EXPECT_EQ(port.tx[3 + 52], 0x1F);  // HR26 = 8000 (80.00 A)
+  EXPECT_EQ(port.tx[3 + 53], 0x40);
+}
+
+TEST_F(GivEnergyLvInverter, AVoltageAlreadyThereAtConstructionCountsAsTheFirstLook) {
+  FakeSerial port;
+  GivEnergyLvRs485Inverter inverter(port);  // the fixture's 520 is already in the datalayer
+  inverter.update_values();
+  poll(inverter, port, 1100);
+  EXPECT_EQ(port.tx.size(), 61u);
+}
+
+TEST_F(GivEnergyLvInverter, AVoltageThatDropsBackToZeroStartsTheWaitAgain) {
+  FakeSerial port;
+  datalayer.battery.status.voltage_dV = 0;
+  GivEnergyLvRs485Inverter inverter(port);
+  datalayer.battery.status.voltage_dV = 520;
+  inverter.update_values();
+  datalayer.battery.status.voltage_dV = 0;
+  inverter.update_values();
+  datalayer.battery.status.voltage_dV = 520;
+  inverter.update_values();
+  poll(inverter, port, 1100);
+  EXPECT_TRUE(port.tx.empty()) << "a voltage that went back to 0 still counted as the first look";
+  inverter.update_values();
+  poll(inverter, port, 1200);
+  EXPECT_EQ(port.tx.size(), 61u);
 }
 
 TEST(GivEnergyLvRegistration, IsListedByName) {
@@ -1090,6 +1165,7 @@ TEST_F(GivEnergyLvGuard, CountsOnlyOnceTheBatteryHasReported) {
   run(inverter, port, 120);
   EXPECT_EQ(inverter.guard(), Guard::Normal);
   datalayer.battery.status.voltage_dV = 520;
+  run(inverter, port, 1);  // the first look at the voltage: not ready yet
   run(inverter, port, 1);  // ready: skipped, since what went before was never advertised
   run(inverter, port, 60);
   EXPECT_EQ(inverter.guard(), Guard::Normal);

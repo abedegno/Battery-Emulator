@@ -181,7 +181,7 @@ uint16_t cause_alarms() {
 }  // namespace
 
 GivEnergyLvRs485Inverter::GivEnergyLvRs485Inverter(HardwareSerial& port)
-    : port_(port), snapshot_(snapshot_from_datalayer()) {}
+    : port_(port), snapshot_(snapshot_from_datalayer()), pack_voltage_seen_(datalayer.battery.status.voltage_dV != 0) {}
 
 bool GivEnergyLvRs485Inverter::setup() {
   if (!rs485_begin(Name, port_, baud_rate(), SERIAL_8N1)) {
@@ -193,13 +193,16 @@ bool GivEnergyLvRs485Inverter::setup() {
 
 void GivEnergyLvRs485Inverter::update_values() {
   // datalayer.battery.status.voltage_dV is 0 until the battery module has decoded a real pack
-  // voltage; datalayer.aggregate keeps a 370 V placeholder meanwhile (see datalayer.h). Once the
-  // battery has reported, stay ready even if a later reading is 0 - the FAULT path already zeroes
-  // the limits, so there's nothing unsafe left to hide.
+  // voltage; datalayer.aggregate keeps a 370 V placeholder meanwhile (see datalayer.h). I wait for
+  // a second look in a row that finds one, so the battery's other frames have arrived too (see
+  // ready_). Once the battery has reported, stay ready even if a later reading is 0 - the FAULT
+  // path already zeroes the limits, so there's nothing unsafe left to hide.
   const bool was_ready = ready_;
-  if (datalayer.battery.status.voltage_dV != 0) {
+  const bool pack_voltage_now = datalayer.battery.status.voltage_dV != 0;
+  if (pack_voltage_now && pack_voltage_seen_) {
     ready_ = true;
   }
+  pack_voltage_seen_ = pack_voltage_now;
 
   // snapshot_ still holds what the inverter has been obeying since the last update. On the update
   // that makes the module ready, nothing has been sent yet, so there's nothing to check against.

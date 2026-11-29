@@ -68,10 +68,14 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   uint32_t request_ms_ = 0;
   uint8_t incoming_message_counter_ = RS485_HEALTHY;
   bool inverter_detected_ = false;
-  // Set once update_values() has seen a real pack voltage from the battery module. Until then,
-  // receive() parses and discards requests without replying, so we never tell the inverter a
-  // DataLayer default (370 V) is the pack voltage. Sticky: once true, stays true.
+  // Set once two consecutive looks at the datalayer (the constructor, then each update_values())
+  // have found a real pack voltage from the battery module. Until then, receive() parses and
+  // discards requests without replying, so I never tell the inverter a DataLayer default is real.
+  // One look is not enough: the battery's voltage frame can arrive before its cell frames, and
+  // the safety layer then blocks charge on the 3700 mV cell defaults. Sticky: once true, stays true.
   bool ready_ = false;
+  // Whether the previous look found a real pack voltage.
+  bool pack_voltage_seen_;
   // The calibration guard (see update_guard()). Triggers A to D each remember when their
   // condition started, and whether it still holds.
   static constexpr int kTriggers = 4;
