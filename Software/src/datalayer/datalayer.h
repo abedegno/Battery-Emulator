@@ -154,6 +154,8 @@ struct DATALAYER_BATTERY_STATUS_TYPE {
    * insulation_resistance_available has been set by the battery integration.
    */
   uint16_t insulation_resistance_kOhm = 0;
+  /** Charge cycles the pack's own BMS reports. 0 when the battery module does not report one */
+  uint16_t cycle_count = 0;
 
   /** int16_t */
   /** Maximum temperature currently measured in the pack, in d°C. 150 = 15.0 °C */

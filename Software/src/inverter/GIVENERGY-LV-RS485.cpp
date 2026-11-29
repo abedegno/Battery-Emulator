@@ -553,6 +553,7 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.full_capacity_cAh = full_cAh;
   s.design_capacity_cAh = s.full_capacity_cAh;
   s.remaining_cAh = wh_to_cAh(agg.reported_remaining_capacity_Wh, agg.voltage_dV);
+  s.cycles = datalayer.battery.status.cycle_count;
   s.block2_soc_pct = s.soc_pct;
   s.block2_word28 = 0x0E10;
 

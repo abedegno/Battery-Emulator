@@ -79,6 +79,7 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
     case 0x314:  // Remaining/full capacity (0.01Ah), delta-V, cycle count
       remaining_cAh = read_u16_be(rx_frame, 0);
       full_cAh = read_u16_be(rx_frame, 2);
+      datalayer.battery.status.cycle_count = read_u16_be(rx_frame, 6);
       have_314 = true;
       break;
 

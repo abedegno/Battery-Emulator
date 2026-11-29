@@ -291,6 +291,23 @@ TEST(GrowattLvCellCount, Frame0x319AloneLeavesCellCountAtZero) {
   EXPECT_EQ(datalayer.battery.info.number_of_cells, 0);
 }
 
+// ---- Cycle count (0x314) ----
+
+TEST(GrowattLvCycleCount, Frame0x314Bytes6And7AreTheCycleCount) {
+  datalayer = DataLayer();
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x01, 0x2C}));
+  EXPECT_EQ(datalayer.battery.status.cycle_count, 300);
+}
+
+TEST(GrowattLvCycleCount, NoCycleCountBefore0x314) {
+  datalayer = DataLayer();
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame313());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.cycle_count, 0);
+}
+
 // ---- Protection causes (0x312) ----
 //
 // 0x312 bytes 0 and 1 are the protection bytes, bytes 2 and 3 the matching warnings (protocol

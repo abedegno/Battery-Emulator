@@ -346,6 +346,20 @@ TEST_F(GivEnergyLvInverter, TheLowestCellAloneRaisesNoBit3) {
   EXPECT_EQ(s.alarms & 0x0008, 0u);
 }
 
+TEST_F(GivEnergyLvInverter, CycleCountGoesOutInBlock2) {
+  datalayer.battery.status.cycle_count = 2;
+  const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.cycles, 2);
+  uint8_t out[givenergy_lv::kMaxReplyLen];
+  givenergy_lv::build_reply(with_crc({0x01, 0x04, 0x00, 0x15, 0x00, 0x13}).data(), s, out);
+  EXPECT_EQ(out[5], 0x00);
+  EXPECT_EQ(out[6], 0x02);
+}
+
+TEST_F(GivEnergyLvInverter, NoCycleCountSendsZero) {
+  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().cycles, 0);
+}
+
 TEST_F(GivEnergyLvInverter, FaultStopsChargeAndDischarge) {
   datalayer.aggregate.max_charge_current_dA = 500;
   datalayer.aggregate.max_discharge_current_dA = 500;
