@@ -52,6 +52,4 @@ extern bool inverter_modbus_watchdog_changed;
 extern bool user_selected_accept_inverter_reboot;
 // GivEnergy LV: the battery serial to report. Empty, or not 10 letters or digits, means the default.
 extern std::string user_selected_givenergy_lv_serial;
-// Inverter wall clock from registers 403-406, Unix epoch seconds. 0 = nothing received since boot.
-extern uint64_t inverter_modbus_utc_epoch_s;
 #endif

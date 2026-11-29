@@ -392,6 +392,18 @@ String settings_processor(const String& var, BatteryEmulatorSettingsStore& setti
     uint32_t mode = settings.getUInt("BMWI3SOCHAVR", 0);
     return options_from_map(mode > 2 ? 0 : mode, bmw_i3_soc_havrla_modes);
   }
+
+  if (var == "BMWI3ENDCHGW") {
+    // Out-of-range values boot as 400 W (see init_stored_settings()), so show them that way.
+    uint32_t power_W = settings.getUInt("BMWI3ENDCHGW", 400);
+    return String((power_W < 100 || power_W > 5000) ? 400 : power_W);
+  }
+
+  if (var == "BMWI3RAMPMV") {
+    // Out-of-range values boot as 0 mV (see init_stored_settings()), so show them that way.
+    uint32_t shift_mV = settings.getUInt("BMWI3RAMPMV", 0);
+    return String(shift_mV > 10 ? 0 : shift_mV);
+  }
 #endif  // SMALL_FLASH_DEVICE
 
   if (var == "EQSTOP") {
@@ -524,6 +536,12 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
     return default_hostname();
   }
 
+  if (var == "BATTERYNUM") {
+    if (battery2 || battery3) {
+      return " 1";
+    }
+  }
+
   if (var == "BATTERYINTF") {
     if (battery) {
       return battery->interface_name();
@@ -565,6 +583,18 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
   if (var == "BATTERY2INTF") {
     if (battery2) {
       return battery2->interface_name();
+    }
+  }
+
+  if (var == "BATTERY3CLASS") {
+    if (!battery3) {
+      return "hidden";
+    }
+  }
+
+  if (var == "BATTERY3INTF") {
+    if (battery3) {
+      return battery3->interface_name();
     }
   }
 
@@ -1141,17 +1171,6 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
     return watchdog;
   }
 
-  if (var == "INVUTC") {
-    if (inverter_modbus_utc_epoch_s == 0) {
-      return "not yet received";
-    }
-    // Emitted as raw epoch seconds and turned into a date by the page. Formatting it here would pull
-    // strftime and the newlib time conversion tables into the image for the sake of one label.
-    char epoch[21];
-    snprintf(epoch, sizeof(epoch), "%llu", (unsigned long long)inverter_modbus_utc_epoch_s);
-    return String(epoch);
-  }
-
   if (var == "PRECHGMS") {
     return String(settings.getUInt("PRECHGMS", 100));
   }
@@ -1503,7 +1522,7 @@ String qnhck_zero_text(uint16_t zero_mV) {
 #endif  // SMALL_FLASH_DEVICE
 
 #ifndef SMALL_FLASH_DEVICE
-// BMW i3 SOC Havrla selector, left out on small flash devices together with the calculation
+// BMW i3 SOC Havrla selector, end-of-charge power and charge ramp shift, left out on small flash devices together with the calculation
 #define BMWI3_SOCHAVR_SETTING_HTML \
   R"rawliteral(
         <div class="if-bmw-i3">
@@ -1512,6 +1531,18 @@ String qnhck_zero_text(uint16_t zero_mV) {
             title="Voltage-based SOC with internal resistance correction">
           %BMWI3SOCHAVR%
           </select>
+        </div>
+        <div class="if-bmw-i3">
+          <label for='BMWI3ENDCHGW'>End-of-charge power, watt: </label>
+          <input type='number' name='BMWI3ENDCHGW' id='BMWI3ENDCHGW' value="%BMWI3ENDCHGW%"
+            min="100" max="5000" step="1"
+            title="Charge power the highest cell voltage ramp ends at near full (about 400 W = 1 A)" />
+        </div>
+        <div class="if-bmw-i3">
+          <label for='BMWI3RAMPMV'>Charge ramp shift, mV: </label>
+          <input type='number' name='BMWI3RAMPMV' id='BMWI3RAMPMV' value="%BMWI3RAMPMV%"
+            min="0" max="10" step="1"
+            title="Moves the highest cell voltage charge ramp up so full power is kept longer. The ramp end never goes above the max cell voltage - 10 mV" />
         </div>
 )rawliteral"
 #else
@@ -1646,9 +1677,6 @@ String qnhck_zero_text(uint16_t zero_mV) {
             sel.addEventListener('change', syncShunt);
           });
           syncShunt();
-
-          var iu=document.getElementById('invutc'),ie=iu?+iu.textContent:0;
-          if(ie>0&&ie<4e12){iu.textContent=new Date(ie*1000).toISOString().replace('T',' ').slice(0,19);}
     </script>
 )rawliteral"
 
@@ -1935,10 +1963,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
     </style>
 )rawliteral"
 
-#define SETTINGS_HTML_BODY          \
+#define SETTINGS_HTML_BODY                                                                               \
   R"rawliteral(
-  )rawliteral" INDEX_HTML_NAV_START \
-  R"rawliteral(<button onclick="askFactoryReset()">Factory reset</button>)rawliteral" INDEX_HTML_NAV_END R"rawliteral(
+  )rawliteral" INDEX_HTML_NAV_START                                                                      \
+  R"rawliteral(<button onclick="askFactoryReset()">Factory reset</button>)rawliteral" INDEX_HTML_NAV_END \
+  R"rawliteral(
 
   <script>
   function validateWebAuthPassword() {
@@ -2335,8 +2364,6 @@ String qnhck_zero_text(uint16_t zero_mV) {
         <input type='checkbox' name='PRIMOGEN24' value='on' %PRIMOGEN24% />
 
         <label>WatchDog Timeout: </label><span class='settings-value'>%INVWDT%</span>
-
-        <label>Inverter time (UTC): </label><span class='settings-value' id='invutc'>%INVUTC%</span>
         </div>
 
         <div class="if-pylonish">
@@ -2640,9 +2667,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
 
     <div style='background-color: #333; padding: 10px; margin-bottom: 10px; border-radius: 50px'>
 
-      <h4>Battery interface: <span id='Battery'>%BATTERYINTF%</span></h4>
+      <h4>Battery%BATTERYNUM% interface: <span id='Battery'>%BATTERYINTF%</span></h4>
 
-      <h4 class="%BATTERY2CLASS%">Battery interface: <span id='Battery2'>%BATTERY2INTF%</span></h4>
+      <h4 class="%BATTERY2CLASS%">Battery 2 interface: <span id='Battery2'>%BATTERY2INTF%</span></h4>
+
+      <h4 class="%BATTERY3CLASS%">Battery 3 interface: <span id='Battery3'>%BATTERY3INTF%</span></h4>
 
       <h4 class="%INVCLASS%">Inverter interface: <span id='Inverter'>%INVINTF%</span></h4>
 
