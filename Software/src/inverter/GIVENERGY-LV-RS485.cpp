@@ -99,9 +99,36 @@ bool event_raised(EVENTS_ENUM_TYPE e) {
   return state == EVENT_STATE_ACTIVE || state == EVENT_STATE_ACTIVE_LATCHED;
 }
 
+// Pack 1, and packs 2 and 3 while they are on the DC link; nullptr for a pack that isn't.
+struct JoinedPacks {
+  const DATALAYER_BATTERY_TYPE* pack[3];
+};
+
+JoinedPacks joined_packs() {
+  return {{&datalayer.battery,
+           (battery2 && datalayer.system.status.battery2_allowed_contactor_closing) ? &datalayer.battery2 : nullptr,
+           (battery3 && datalayer.system.status.battery3_allowed_contactor_closing) ? &datalayer.battery3 : nullptr}};
+}
+
+// A per-battery event raised for any joined pack. e is the pack 1 variant; packs 2 and 3 follow it.
+static_assert(EVENT_BATTERY3_OVERVOLTAGE == EVENT_BATTERY_OVERVOLTAGE + 2 &&
+                  EVENT_BATTERY3_UNDERVOLTAGE == EVENT_BATTERY_UNDERVOLTAGE + 2 &&
+                  EVENT_CELL_OVER_VOLTAGE_BAT3 == EVENT_CELL_OVER_VOLTAGE + 2 &&
+                  EVENT_CELL_UNDER_VOLTAGE_BAT3 == EVENT_CELL_UNDER_VOLTAGE + 2,
+              "Per-battery event variants must stay contiguous");
+bool event_raised_on_a_joined_pack(EVENTS_ENUM_TYPE e) {
+  const JoinedPacks joined = joined_packs();
+  for (int i = 0; i < 3; i++) {
+    if (joined.pack[i] && event_raised(static_cast<EVENTS_ENUM_TYPE>(e + i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // True when a zero charge limit comes only from Battery-Emulator's "battery full" rule (safety.cpp
-// zeroes the charge limit at 100% SoC): HR21 reads 100, the pack's own BMS still allows charging,
-// and the safety layer sees no pack or cell over-voltage. HR20 bit 2 isn't needed then. The G3 DSP
+// zeroes the charge limit at 100% SoC): HR21 reads 100, every joined pack's own BMS still allows
+// charging, and the safety layer sees no pack or cell over-voltage on any of them. HR20 bit 2 isn't needed then. The G3 DSP
 // stops charging 30 s after HR21 reads 100 (or HR26 reads 0) on its own (bms-analysis docs/05), and
 // holding bit 2 for as long as the pack sits at 100% makes the inverter report a BMS over-voltage
 // that isn't there. A real GivEnergy BMS (3020, 3022 and 4009 to 4011) sets bit 2 only for a pack
@@ -113,9 +140,16 @@ bool event_raised(EVENTS_ENUM_TYPE e) {
 // limits. bms_reports_full is set by few battery modules, and never by the Growatt LV reader; it
 // is checked so that a module which does set it keeps bit 2.
 bool only_full_soc_stops_charge(uint16_t soc_pct) {
-  return soc_pct == 100 && datalayer.battery.status.bms_max_charge_power_W > 0 &&
-         !datalayer.battery.status.bms_reports_full && !event_raised(EVENT_BATTERY_OVERVOLTAGE) &&
-         !event_raised(EVENT_CELL_OVER_VOLTAGE);
+  if (soc_pct != 100 || event_raised_on_a_joined_pack(EVENT_BATTERY_OVERVOLTAGE) ||
+      event_raised_on_a_joined_pack(EVENT_CELL_OVER_VOLTAGE)) {
+    return false;
+  }
+  for (const DATALAYER_BATTERY_TYPE* pack : joined_packs().pack) {
+    if (pack && (pack->status.bms_max_charge_power_W == 0 || pack->status.bms_reports_full)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // HR20's cause bits from the protections the battery modules report (bms_protection in
@@ -123,12 +157,8 @@ bool only_full_soc_stops_charge(uint16_t soc_pct) {
 // that stops a direction stops the installation. A module that doesn't decode causes leaves them
 // clear, and then these bits stay clear too: they are never guessed from temperatures or current.
 uint16_t cause_alarms() {
-  const DATALAYER_BATTERY_TYPE* packs[3] = {
-      &datalayer.battery,
-      (battery2 && datalayer.system.status.battery2_allowed_contactor_closing) ? &datalayer.battery2 : nullptr,
-      (battery3 && datalayer.system.status.battery3_allowed_contactor_closing) ? &datalayer.battery3 : nullptr};
   uint16_t alarms = 0;
-  for (const DATALAYER_BATTERY_TYPE* pack : packs) {
+  for (const DATALAYER_BATTERY_TYPE* pack : joined_packs().pack) {
     if (!pack) {
       continue;
     }
@@ -395,9 +425,10 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   const bool fault = datalayer.system.status.system_status == FAULT;
   const bool user_ceiling_reached = datalayer.battery_settings.user_set_voltage_limits_active &&
                                     agg.voltage_dV >= datalayer.battery_settings.max_user_set_charge_voltage_dV;
-  const bool over_voltage =
-      user_ceiling_reached || event_raised(EVENT_BATTERY_OVERVOLTAGE) || event_raised(EVENT_CELL_OVER_VOLTAGE);
-  const bool under_voltage = event_raised(EVENT_BATTERY_UNDERVOLTAGE) || event_raised(EVENT_CELL_UNDER_VOLTAGE);
+  const bool over_voltage = user_ceiling_reached || event_raised_on_a_joined_pack(EVENT_BATTERY_OVERVOLTAGE) ||
+                            event_raised_on_a_joined_pack(EVENT_CELL_OVER_VOLTAGE);
+  const bool under_voltage = event_raised_on_a_joined_pack(EVENT_BATTERY_UNDERVOLTAGE) ||
+                             event_raised_on_a_joined_pack(EVENT_CELL_UNDER_VOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
   if (over_voltage || (kVoltageBitsForEveryStop && (fault || battery_stops_charge))) {

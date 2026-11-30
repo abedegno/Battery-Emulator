@@ -603,6 +603,13 @@ TEST_F(GivEnergyLvCauses, AJoinedSecondPackReportsItsCausesToo) {
   EXPECT_EQ(alarms(), 0u);
 }
 
+TEST_F(GivEnergyLvCauses, AJoinedSecondPacksUnderVoltageRaisesBit3) {
+  battery2 = new TestFakeBattery(&datalayer.battery2, CAN_Interface::CAN_NATIVE);
+  datalayer.system.status.battery2_allowed_contactor_closing = true;
+  set_event(EVENT_BATTERY_UNDERVOLTAGE, 450, 2);
+  EXPECT_EQ(alarms(), 0x0008u);
+}
+
 TEST_F(GivEnergyLvCauses, CauseBitsAppearOnTheWire) {
   causes().charge_over_temperature = true;
   causes().discharge_over_current = true;
@@ -639,7 +646,17 @@ class GivEnergyLvFullSoc : public GivEnergyLvInverter {
     datalayer.aggregate.cell_max_voltage_mV = 3445;           // a full LFP pack at rest
     datalayer.battery.status.bms_max_charge_power_W = 13650;  // the BMS itself still allows 25 A
   }
-  void TearDown() override { reset_all_events(); }
+  void TearDown() override {
+    reset_all_events();
+    delete battery2;
+    battery2 = nullptr;
+  }
+  // A second pack on the DC link whose own BMS still allows charge.
+  static void join_second_pack() {
+    battery2 = new TestFakeBattery(&datalayer.battery2, CAN_Interface::CAN_NATIVE);
+    datalayer.system.status.battery2_allowed_contactor_closing = true;
+    datalayer.battery2.status.bms_max_charge_power_W = 13650;
+  }
 
   static uint16_t hr(const std::vector<uint8_t>& reply, int index) {
     return static_cast<uint16_t>(reply[3 + 2 * index] << 8 | reply[3 + 2 * index + 1]);
@@ -684,6 +701,27 @@ TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesForAPackOverVoltage) {
 TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesForACellOverVoltage) {
   set_event(EVENT_CELL_OVER_VOLTAGE, 0);
   EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0x0004u);
+}
+
+TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesForACellOverVoltageOnAJoinedSecondPack) {
+  join_second_pack();
+  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0u);
+  set_event(EVENT_CELL_OVER_VOLTAGE, 0, 2);
+  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0x0004u);
+}
+
+TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesWhenAJoinedSecondPacksBmsStopsCharging) {
+  join_second_pack();
+  datalayer.battery2.status.bms_max_charge_power_W = 0;
+  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0x0004u);
+}
+
+TEST_F(GivEnergyLvFullSoc, ASecondPackOffTheLinkIsIgnored) {
+  join_second_pack();
+  datalayer.system.status.battery2_allowed_contactor_closing = false;
+  datalayer.battery2.status.bms_max_charge_power_W = 0;
+  set_event(EVENT_CELL_OVER_VOLTAGE, 0, 2);
+  EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, 0u);
 }
 
 TEST_F(GivEnergyLvFullSoc, TheAlarmStillComesOnAFault) {
