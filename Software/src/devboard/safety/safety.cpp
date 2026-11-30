@@ -20,7 +20,8 @@ static bool battery_empty_event_fired = false;
 #define CELL_CRITICAL_MV 100              // If cells go this much outside design voltage, shut battery down!
 #define LOWEST_ALLOWED_CELLVOLTAGE_RECOVERY_CHARGE_MV 2000  //If cells are below this, recovery charge not allowed
 #define HYSTERESIS_OFFSET_DV 20
-#define CELL_HYSTERESIS_MV 20  // Re-allow charge only once max cell drops this far below limit (avoids chatter at knee)
+// Re-allow charge or discharge only once the cell is this far inside its limit (avoids chatter at the knee)
+#define CELL_HYSTERESIS_MV 20
 
 //battery pause status begin
 bool emulator_pause_request_ON = false;

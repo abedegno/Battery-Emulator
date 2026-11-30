@@ -54,9 +54,8 @@ uint16_t saturate16(uint32_t value) {
   return static_cast<uint16_t>(std::min<uint32_t>(value, 0xFFFF));
 }
 
-// The Growatt battery module computes Wh = Ah x measured pack voltage, so the conversion back uses
-// that same voltage: cAh = Wh * 1000 / voltage_dV. A zero voltage is taken as 51.2 V (16 LFP cells
-// nominal) rather than divided by.
+// Battery modules derive Wh from Ah x the measured pack voltage, so convert back with that same
+// voltage: cAh = Wh * 1000 / voltage_dV. A zero voltage is taken as 51.2 V rather than divided by.
 uint32_t wh_to_cAh(uint32_t wh, uint16_t voltage_dV) {
   const uint16_t dV = voltage_dV != 0 ? voltage_dV : 512;
   return static_cast<uint32_t>(static_cast<uint64_t>(wh) * 1000 / dV);
@@ -119,10 +118,9 @@ bool event_raised_on_a_joined_pack(EVENTS_ENUM_TYPE e) {
 // a BMS over-voltage that isn't there. A real GivEnergy BMS sets bit 2 only for a pack or cell
 // over-voltage, never from the SoC.
 //
-// bms_max_charge_power_W is the battery module's own limit, recorded before the safety layer
-// rewrites the limits. The Growatt LV reader leaves it at 0 when the pack clears its charge enable,
-// sends a zero charge limit (a Seplos BMS does once it latches full) or stops sending limits.
-// bms_reports_full is set by few battery modules, and not by the Growatt LV reader.
+// bms_max_charge_power_W is the battery module's own limit, before the safety layer rewrites it; it
+// is 0 when the pack's BMS disallows charge or stops sending limits. Few battery modules set
+// bms_reports_full.
 bool only_full_soc_stops_charge(uint16_t soc_pct) {
   if (soc_pct != 100 || event_raised_on_a_joined_pack(EVENT_BATTERY_OVERVOLTAGE) ||
       event_raised_on_a_joined_pack(EVENT_CELL_OVER_VOLTAGE)) {
@@ -305,8 +303,9 @@ void GivEnergyLvRs485Inverter::restart_emulator() {
 }
 
 // HR19's direction bits: 2 charging, 3 discharging, following the sign of the current with no
-// deadband; a real battery never sends 0 or 1. At zero current keep the previous direction. Start
-// in discharge.
+// deadband; a real battery never sends 0 or 1. The G3 only tests whether both direction bits are
+// clear, so the direction itself has no known effect on the inverter. At zero current keep the
+// previous direction. Start in discharge.
 void GivEnergyLvRs485Inverter::apply_direction_latch(givenergy_lv::Snapshot& s) {
   if (s.current_cA > 0) {
     direction_ = kDirectionCharging;
@@ -356,8 +355,7 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // times the SOC window's span (1 while SOC scaling is off, and the span battery_aggregate.cpp
   // scales the energy by), and the remaining capacity is the calibrated capacity times the reported
   // SOC. None of the three goes through watt-hours, so they agree and don't move with the voltage.
-  // Worked in 0.01 Ah in 64 bits and truncated. Other batteries and multi-pack installations send
-  // the Wh-derived figures.
+  // Other batteries and multi-pack installations send the Wh-derived figures.
   const uint32_t rated_cAh = datalayer.battery.info.rated_capacity_cAh;
   if (rated_cAh != 0 && datalayer.system.info.configured_batteries < 2) {
     s.design_capacity_cAh = rated_cAh;
@@ -386,8 +384,10 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.temp_min_dC = t_min;
 
   // HR20 alarm bits: on the G3, bit 2 (over-voltage) drops the charge bound to 0 outside a
-  // calibration, and to about 180 W during one, lower than the 8 A floor a zero HR26 leaves; bit 3
-  // (under-voltage) cuts discharge to 10%. Neither faults or latches.
+  // calibration, and to about 180 W during one; bit 3 (under-voltage) cuts discharge to 10%. Neither
+  // faults or latches. A zero limit alone does less: outside a calibration the G3 still passes about
+  // 1 A of charge with HR26 = 0 and about 2 A of discharge with HR27 = 0, and during a calibration it
+  // treats any limit below 8 A as 8 A.
   // Bits 2 and 3 go out for a voltage cause: the user's charge-voltage ceiling (bit 2), and the
   // safety layer's pack and cell over- and under-voltage events. Those events come with a zero
   // limit, but a forced recovery charge sets a charge limit over it, so they are checked as well.
@@ -400,9 +400,8 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
                              event_raised_on_a_joined_pack(EVENT_CELL_UNDER_VOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
-  // A zero limit alone leaves the inverter a small residual current, so the matching bit goes out
-  // with it, and with both on a fault, whatever the cause. A real GivEnergy BMS raises bits 2 and 3
-  // only for a voltage cause.
+  // A zero limit alone still lets the G3 pass a small current, so the matching bit goes out with it;
+  // a fault raises both. A real GivEnergy BMS raises bits 2 and 3 only for a voltage cause.
   if (over_voltage || fault || battery_stops_charge) {
     s.alarms |= kAlarmFull;
   }

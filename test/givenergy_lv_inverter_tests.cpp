@@ -316,8 +316,9 @@ class GivEnergyLvCauses : public GivEnergyLvInverter {
 }  // namespace
 
 // A zero limit raises bit 2 (or 3) beside any cause, so the DSP's bound drops to a hard 0, not the
-// 1 A that HR26 = 0 alone leaves; a real GivEnergy BMS would send the cause bit alone. A cause goes
-// out whichever direction is stopped, and a limit that is low but not zero raises nothing.
+// about 1 A of charge (2 A of discharge) that HR26 = 0 (HR27 = 0) alone leaves outside a
+// calibration; a real GivEnergy BMS would send the cause bit alone. A cause goes out whichever
+// direction is stopped, and a limit that is low but not zero raises nothing.
 TEST_F(GivEnergyLvCauses, Hr20CarriesTheCausesAndABitForEachStoppedDirection) {
   using P = DATALAYER_BMS_PROTECTION_TYPE;
   struct Case {
