@@ -18,9 +18,7 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   // Wire values for the current datalayer. Public for the unit tests.
   static givenergy_lv::Snapshot snapshot_from_datalayer();
 
-  // What the calibration guard is doing. Public for the unit tests.
-  enum class Guard : uint8_t { Normal, EndingBoth, EndingFull, Verify, Lockout };
-  Guard guard() const { return guard_; }
+  // The snapshot the replies are built from. Public for the unit tests.
   const givenergy_lv::Snapshot& snapshot() const { return snapshot_; }
   // Whether an inverter-requested restart is counting down, and how many restarts the module has
   // started (see restart_emulator()). Public for the unit tests.
@@ -31,11 +29,6 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   int baud_rate() override { return 9600; }
   void handle_request(uint32_t now_ms);
   void send_reply();
-  void update_guard(const givenergy_lv::Snapshot& advertised, uint64_t now_ms);
-  uint8_t tripped_trigger(const givenergy_lv::Snapshot& advertised, uint64_t now_ms, bool verifying);
-  void enter_guard(Guard state, uint64_t now_ms);
-  void lock_out(uint8_t trigger, uint64_t now_ms);
-  void apply_guard(givenergy_lv::Snapshot& s) const;
   void apply_direction_latch(givenergy_lv::Snapshot& s);
   void handle_restart_write(uint8_t device, uint16_t value);
   void restart_emulator();
@@ -76,16 +69,6 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   bool ready_ = false;
   // Whether the previous look found a real pack voltage.
   bool pack_voltage_seen_;
-  // The calibration guard (see update_guard()). Triggers A to D each remember when their
-  // condition started, and whether it still holds.
-  static constexpr int kTriggers = 4;
-  Guard guard_ = Guard::Normal;
-  uint64_t guard_since_ms_ = 0;
-  uint64_t trigger_since_ms_[kTriggers] = {};
-  bool trigger_active_[kTriggers] = {};
-  bool verified_ = false;  // a check has passed; verified_ms_ is when the last one did
-  uint64_t verified_ms_ = 0;
-  uint8_t lockout_trigger_ = 0;
   // HR19 bits 0 and 1 (see apply_direction_latch()): the last non-zero current's direction, kept
   // while the current reads exactly zero. Per instance, so a restart (or a new instance in the
   // tests) starts again from kDirectionDischarging.

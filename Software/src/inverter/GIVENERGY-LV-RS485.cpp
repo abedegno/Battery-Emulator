@@ -56,43 +56,6 @@ constexpr uint16_t kAlarmChargeUnderTemperature = 0x0080;
 // snapshot_from_datalayer() would raise them.
 constexpr bool kVoltageBitsForEveryStop = true;
 
-// Calibration guard. During a battery calibration the inverter's DSP holds both current limits at
-// 8 A or more, whatever HR26 and HR27 say, and discharges past any reserve until the battery
-// reports HR20 bit 3 ("empty"), then charges until it reports bit 2 ("full"). Nothing on the
-// inverter times it out, and it survives a reboot. The requests don't change during one, so the
-// guard infers it from the current against what this module advertised on the previous update:
-//   A: HR26 below 8 A, and the charge more than 2 A over max(HR26, 1 A).
-//   B: HR27 below 8 A, and the discharge more than 2 A over max(HR27, 2 A).
-//   C: HR21 at 2% or less (the inverter's own reserve is at least 4%), and a discharge over 5 A.
-//   D: HR20 bit 2 raised, and a charge over 2 A (outside a calibration bit 2 stops it outright).
-// Outside a calibration the DSP's own floors let about 1 A of charge through at HR26 = 0 and 2 A
-// of discharge at HR27 = 0; during one its floor is 8 A or more. So A and B measure from the
-// inverter's floor, not from the advertised limit, and trip only well clear of it.
-constexpr uint16_t kCalibrationFloor_cA = 800;  // the DSP's minimum limit during a calibration
-constexpr int32_t kChargeFloor_cA = 100;        // what HR26 = 0 still lets through
-constexpr int32_t kDischargeFloor_cA = 200;     // what HR27 = 0 still lets through
-constexpr int32_t kLimitMargin_cA = 200;
-// C could also fire if an inverter discharges below its reserve on its own during a grid outage
-// (EPS). At 2% or less the pack is close to its own cut-off anyway, so the risk is low.
-constexpr uint16_t kBelowFloorSoc_pct = 2;
-constexpr int32_t kBelowFloorDischarge_cA = 500;
-constexpr int32_t kAfterFullCharge_cA = 200;             // a calibration still lets ~180 W (3.4 A) through
-constexpr uint32_t kChargeOverLimitWindowMs = 60000;     // A
-constexpr uint32_t kDischargeOverLimitWindowMs = 60000;  // B
-constexpr uint32_t kBelowFloorWindowMs = 60000;          // C
-constexpr uint32_t kAfterFullWindowMs = 30000;           // D
-// Ending a calibration: bits 2 and 3 together record "empty", then bit 2 alone records "full"
-// (the inverter tests bit 3 first, so both at once never gets to "full"). The inverter moves the
-// stage on the first DSP frame that carries a bit, a few per second; 10 s each leaves a margin.
-constexpr uint32_t kEndingStepMs = 10000;
-// Then normal values, watching A to D again with a shorter window. Anything tripping means the
-// calibration didn't end (or it was something else), and the module locks out.
-constexpr uint32_t kVerifyMs = 60000;
-constexpr uint32_t kVerifyWindowMs = 20000;
-// A trip this soon after a check that passed means the ending didn't take (a calibration stage
-// the battery can't clear, or HR351 set on the inverter): lock out rather than end it again.
-constexpr uint64_t kRepeatWindowMs = 3600000;
-
 uint16_t clamp_cell(uint16_t mV) {
   return std::min(std::max(mV, kCellMin_mV), kCellMax_mV);
 }
@@ -198,20 +161,13 @@ void GivEnergyLvRs485Inverter::update_values() {
   // a second look in a row that finds one, so the battery's other frames have arrived too (see
   // ready_). Once the battery has reported, stay ready even if a later reading is 0 - the FAULT
   // path already zeroes the limits, so there's nothing unsafe left to hide.
-  const bool was_ready = ready_;
   const bool pack_voltage_now = datalayer.battery.status.voltage_dV != 0;
   if (pack_voltage_now && pack_voltage_seen_) {
     ready_ = true;
   }
   pack_voltage_seen_ = pack_voltage_now;
 
-  // snapshot_ still holds what the inverter has been obeying since the last update. On the update
-  // that makes the module ready, nothing has been sent yet, so there's nothing to check against.
-  if (was_ready) {
-    update_guard(snapshot_, millis64());
-  }
   snapshot_ = snapshot_from_datalayer();
-  apply_guard(snapshot_);
   apply_direction_latch(snapshot_);
 
   if (restart_pending_ && millis64() - restart_since_ms_ >= kRestartDelayMs) {
@@ -279,9 +235,6 @@ void GivEnergyLvRs485Inverter::handle_request(uint32_t now_ms) {
   if (!ready_) {
     return;  // no real snapshot yet: stay silent rather than answer with placeholder values
   }
-  if (guard_ == Guard::Lockout) {
-    return;  // silent for good: after ~30 s the inverter declares the battery lost
-  }
   snapshot_.clock_hash = kClockSeed + now_ms / 1000;
   reply_len_ = givenergy_lv::build_reply(rx_, snapshot_, reply_);
   request_ms_ = now_ms;
@@ -292,88 +245,6 @@ void GivEnergyLvRs485Inverter::send_reply() {
   // long on every poll starves the CAN receive and trips EVENT_TASK_OVERRUN.
   port_.write(reply_, reply_len_);
   reply_len_ = 0;
-}
-
-// The battery drivers only write the current when a frame arrives, and nothing zeroes it when the
-// pack goes quiet. A missing pack also puts the emulator into FAULT, which zeroes HR26 and HR27
-// and raises HR20 bits 2 and 3, so a frozen current would look like the inverter ignoring them.
-// A configured pack 2 or 3 that never shows up keeps its MISSING warning raised, which holds the
-// guard off for as long as it lasts. That can't happen with the single pack this module drives.
-static bool battery_data_live() {
-  const auto active = [](EVENTS_ENUM_TYPE e) {
-    return get_event_pointer(e)->state != EVENT_STATE_INACTIVE;
-  };
-  return datalayer.battery.status.CAN_battery_still_alive != 0 && !active(EVENT_CAN_BATTERY_MISSING) &&
-         !active(EVENT_CAN_BATTERY2_MISSING) && !active(EVENT_CAN_BATTERY3_MISSING);
-}
-
-void GivEnergyLvRs485Inverter::update_guard(const givenergy_lv::Snapshot& advertised, uint64_t now_ms) {
-  const uint64_t elapsed_ms = now_ms - guard_since_ms_;
-  const bool live = battery_data_live();
-  if (!live) {
-    std::fill(trigger_active_, trigger_active_ + kTriggers, false);
-  }
-  switch (guard_) {
-    case Guard::Normal: {
-      const uint8_t trigger = live ? tripped_trigger(advertised, now_ms, false) : 0;
-      if (trigger == 0) {
-        break;
-      }
-      set_event(EVENT_INVERTER_LIMITS_IGNORED, trigger);
-      if (verified_ && now_ms - verified_ms_ < kRepeatWindowMs) {
-        logging.printf("GivEnergy: inverter ignored the battery's limits again (trigger %c); locking out\n",
-                       'A' + trigger - 1);
-        lock_out(trigger, now_ms);
-        break;
-      }
-      logging.printf("GivEnergy: inverter ignored the battery's limits (trigger %c); ending a calibration\n",
-                     'A' + trigger - 1);
-      enter_guard(Guard::EndingBoth, now_ms);
-      break;
-    }
-    case Guard::EndingBoth:
-      if (elapsed_ms >= kEndingStepMs) {
-        enter_guard(Guard::EndingFull, now_ms);
-      }
-      break;
-    case Guard::EndingFull:
-      if (elapsed_ms >= kEndingStepMs) {
-        enter_guard(Guard::Verify, now_ms);
-      }
-      break;
-    case Guard::Verify: {
-      if (!live) {
-        // Nothing can be measured: hold the check open, and give it a full 60 s of live data
-        // from when the battery comes back.
-        guard_since_ms_ = now_ms;
-        break;
-      }
-      const uint8_t trigger = tripped_trigger(advertised, now_ms, true);
-      if (trigger != 0) {
-        logging.printf("GivEnergy: inverter still ignores the battery's limits (trigger %c); locking out\n",
-                       'A' + trigger - 1);
-        lock_out(trigger, now_ms);
-        break;
-      }
-      // A condition that started late in the check gets its full window before the all-clear.
-      const bool counting = std::any_of(trigger_active_, trigger_active_ + kTriggers, [](bool b) { return b; });
-      if (elapsed_ms >= kVerifyMs && !counting) {
-        logging.println("GivEnergy: the inverter obeys the battery's limits again");
-        clear_event(EVENT_INVERTER_LIMITS_IGNORED);
-        verified_ = true;
-        verified_ms_ = now_ms;
-        enter_guard(Guard::Normal, now_ms);
-      }
-      break;
-    }
-    case Guard::Lockout:
-      // Latched until the ESP32 restarts. "Clear events" on the web page mustn't hide it while the
-      // module stays silent, so raise it again (only when cleared, so occurences stays put).
-      if (get_event_pointer(EVENT_INVERTER_LIMITS_IGNORED_LOCKOUT)->state == EVENT_STATE_INACTIVE) {
-        set_event_latched(EVENT_INVERTER_LIMITS_IGNORED_LOCKOUT, lockout_trigger_);
-      }
-      break;
-  }
 }
 
 // A GivEnergy inverter writes HR4 = 1 when its own HR201 has been set from outside (the app, the
@@ -423,79 +294,6 @@ void GivEnergyLvRs485Inverter::restart_emulator() {
   hold_pins_across_reset();
   graceful_restart();  // Pauses charge/discharge and opens contactors before the restart
 #endif
-}
-
-void GivEnergyLvRs485Inverter::lock_out(uint8_t trigger, uint64_t now_ms) {
-  lockout_trigger_ = trigger;
-  set_event_latched(EVENT_INVERTER_LIMITS_IGNORED_LOCKOUT, trigger);
-  reply_len_ = 0;  // not even a reply already queued
-  enter_guard(Guard::Lockout, now_ms);
-}
-
-uint8_t GivEnergyLvRs485Inverter::tripped_trigger(const givenergy_lv::Snapshot& advertised, uint64_t now_ms,
-                                                  bool verifying) {
-  // The aggregate current, as HR23 reports it: the sum of every pack, positive = charging.
-  const int32_t current_cA = datalayer.aggregate.current_dA * 10;
-  const int32_t charge_cA = std::max<int32_t>(current_cA, 0);
-  const int32_t discharge_cA = std::max<int32_t>(-current_cA, 0);
-  const bool holds[kTriggers] = {
-      advertised.charge_limit_cA < kCalibrationFloor_cA &&
-          charge_cA > std::max<int32_t>(advertised.charge_limit_cA, kChargeFloor_cA) + kLimitMargin_cA,
-      advertised.discharge_limit_cA < kCalibrationFloor_cA &&
-          discharge_cA > std::max<int32_t>(advertised.discharge_limit_cA, kDischargeFloor_cA) + kLimitMargin_cA,
-      advertised.soc_pct <= kBelowFloorSoc_pct && discharge_cA > kBelowFloorDischarge_cA,
-      (advertised.alarms & kAlarmFull) != 0 && charge_cA > kAfterFullCharge_cA,
-  };
-  const uint32_t windows_ms[kTriggers] = {kChargeOverLimitWindowMs, kDischargeOverLimitWindowMs, kBelowFloorWindowMs,
-                                          kAfterFullWindowMs};
-  uint8_t tripped = 0;
-  for (int i = 0; i < kTriggers; i++) {
-    if (!holds[i]) {
-      trigger_active_[i] = false;
-      continue;
-    }
-    if (!trigger_active_[i]) {
-      trigger_active_[i] = true;
-      trigger_since_ms_[i] = now_ms;
-    }
-    const uint32_t window_ms = verifying ? kVerifyWindowMs : windows_ms[i];
-    if (tripped == 0 && now_ms - trigger_since_ms_[i] >= window_ms) {
-      tripped = static_cast<uint8_t>(i + 1);
-    }
-  }
-  return tripped;
-}
-
-void GivEnergyLvRs485Inverter::enter_guard(Guard state, uint64_t now_ms) {
-  guard_ = state;
-  guard_since_ms_ = now_ms;
-  std::fill(trigger_active_, trigger_active_ + kTriggers, false);
-}
-
-void GivEnergyLvRs485Inverter::apply_guard(givenergy_lv::Snapshot& s) const {
-  switch (guard_) {
-    case Guard::EndingBoth:
-      s.charge_limit_cA = 0;
-      s.discharge_limit_cA = 0;
-      s.alarms |= kAlarmFull | kAlarmEmpty;
-      break;
-    case Guard::EndingFull:
-      s.charge_limit_cA = 0;
-      s.discharge_limit_cA = 0;
-      s.alarms = (s.alarms & ~kAlarmEmpty) | kAlarmFull;
-      break;
-    case Guard::Lockout:
-      // Nothing goes out any more, but the ERROR event's FAULT does this anyway, except while a
-      // user-forced recovery charge holds the emulator ACTIVE.
-      s.limit_cA = 0;
-      s.charge_limit_cA = 0;
-      s.discharge_limit_cA = 0;
-      s.alarms |= kAlarmFull | kAlarmEmpty;
-      break;
-    case Guard::Normal:
-    case Guard::Verify:
-      break;
-  }
 }
 
 // HR19's direction bits. In 43 days of one-second captures from a real GivEnergy battery
