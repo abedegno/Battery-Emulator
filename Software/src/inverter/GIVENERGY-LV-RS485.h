@@ -34,11 +34,10 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   void restart_emulator();
 
   // Wait before replying. Modbus RTU only needs 3.5 character times (3.6 ms at 9600), but a G3
-  // isn't ready to receive that soon after its own request: an emulator on a G3 failed at every
-  // delay up to 25 ms (tried in 5 ms steps) and worked reliably from 30 ms. A real GivEnergy
-  // battery replies 72 to 96 ms after the end of each request (median 93 ms), so wait inside that range,
-  // well clear of the limit. Even a 61-byte HR
-  // reply then ends well inside the G3's 240 ms poll cycle.
+  // isn't ready to receive that soon after its own request: replies sent up to 25 ms after it fail,
+  // and from 30 ms they work. A real GivEnergy battery replies 72 to 96 ms after the end of each
+  // request (median 93 ms), so wait inside that range. Even a 61-byte HR reply then ends well inside
+  // the G3's 240 ms poll cycle.
   static constexpr uint32_t kTurnaroundMs = 75;
   // The holding register a GivEnergy inverter writes 1 to when it wants the battery to restart. A
   // real battery takes the write addressed to any device up to 6.
@@ -63,9 +62,9 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   bool inverter_detected_ = false;
   // Set once two consecutive looks at the datalayer (the constructor, then each update_values())
   // have found a real pack voltage from the battery module. Until then, receive() parses and
-  // discards requests without replying, so I never tell the inverter a DataLayer default is real.
+  // discards requests without replying, so the inverter is never sent a DataLayer default as real.
   // One look is not enough: the battery's voltage frame can arrive before its cell frames, and
-  // the safety layer then blocks charge on the 3700 mV cell defaults. Sticky: once true, stays true.
+  // the safety layer then blocks charge on the 3700 mV cell defaults. Once true, stays true.
   bool ready_ = false;
   // Whether the previous look found a real pack voltage.
   bool pack_voltage_seen_;

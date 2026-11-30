@@ -22,10 +22,10 @@ constexpr uint32_t kClockSeed = 0x389D0000;
 // Reported unless the user sets the serial of the battery this replaces (GIVSERIAL), so that
 // GivTCP's Home Assistant entities carry over.
 constexpr char kSerial[] = "EM2026G001";
-constexpr uint16_t kFirmware = 3022;     // the current BMS release; 3011 or higher selects HR26/HR27 on a G3
-constexpr uint16_t kLimitCap_cA = 9000;  // 90 A: the new circuit has a 100 A DC MCB
-// The inverter accepts cell voltages strictly between 2200 and 3700 mV and silently drops
-// anything outside that (docs/05), so clamp one step inside those bounds, not onto them.
+constexpr uint16_t kFirmware = 3022;     // firmware 3011 and later selects HR26/HR27 on a G3
+constexpr uint16_t kLimitCap_cA = 9000;  // 90 A: a real battery holds HR25 at 90 A
+// The G3 accepts cell readings strictly between 2200 and 3700 mV and silently drops anything
+// outside that, so clamp one step inside those bounds, not onto them.
 constexpr uint16_t kCellMin_mV = 2201;
 constexpr uint16_t kCellMax_mV = 3699;
 constexpr int kCells = 16;
@@ -54,10 +54,9 @@ uint16_t saturate16(uint32_t value) {
   return static_cast<uint16_t>(std::min<uint32_t>(value, 0xFFFF));
 }
 
-// The Growatt battery module computes Wh = Ah x measured pack voltage, so converting back to Ah
-// (and hence cAh) needs that same measured voltage, not a fixed nominal one: cAh = Wh / (V) *
-// 100 = Wh / (voltage_dV / 10) * 100 = Wh * 1000 / voltage_dV. Falls back to 512 (51.2 V nominal,
-// 16 LFP cells) when the aggregate voltage isn't known yet.
+// The Growatt battery module computes Wh = Ah x measured pack voltage, so the conversion back uses
+// that same voltage: cAh = Wh * 1000 / voltage_dV. A zero voltage is taken as 51.2 V (16 LFP cells
+// nominal) rather than divided by.
 uint32_t wh_to_cAh(uint32_t wh, uint16_t voltage_dV) {
   const uint16_t dV = voltage_dV != 0 ? voltage_dV : 512;
   return static_cast<uint32_t>(static_cast<uint64_t>(wh) * 1000 / dV);
@@ -112,19 +111,18 @@ bool event_raised_on_a_joined_pack(EVENTS_ENUM_TYPE e) {
   return false;
 }
 
-// True when a zero charge limit comes only from Battery-Emulator's "battery full" rule (safety.cpp
-// zeroes the charge limit at 100% SoC): HR21 reads 100, every joined pack's own BMS still allows
-// charging, and the safety layer sees no pack or cell over-voltage on any of them. HR20 bit 2 isn't needed then. The G3 DSP
-// stops charging 30 s after HR21 reads 100 (or HR26 reads 0) on its own (bms-analysis docs/05), and
-// holding bit 2 for as long as the pack sits at 100% makes the inverter report a BMS over-voltage
-// that isn't there. A real GivEnergy BMS (3020, 3022 and 4009 to 4011) sets bit 2 only for a pack
-// or cell over-voltage alarm or protection, never from the SoC.
+// The one exception to raising HR20 bit 2 with a zero charge limit. True when that limit comes only
+// from the safety layer's "battery full" rule (safety.cpp zeroes the charge limit at 100% SoC):
+// HR21 reads 100, every joined pack's own BMS still allows charge and none reports full, and no
+// joined pack has a pack or cell over-voltage event. The G3 stops charging on its own 30 s after
+// HR21 reads 100 (or HR26 reads 0), and holding bit 2 while the pack sits at 100% makes it report
+// a BMS over-voltage that isn't there. A real GivEnergy BMS sets bit 2 only for a pack or cell
+// over-voltage, never from the SoC.
 //
 // bms_max_charge_power_W is the battery module's own limit, recorded before the safety layer
-// rewrites the limits. With the Growatt LV reader it is 0 whenever the pack clears its charge
-// enable, sends a zero charge limit (a Seplos BMS does once it latches full) or stops sending
-// limits. bms_reports_full is set by few battery modules, and never by the Growatt LV reader; it
-// is checked so that a module which does set it keeps bit 2.
+// rewrites the limits. The Growatt LV reader leaves it at 0 when the pack clears its charge enable,
+// sends a zero charge limit (a Seplos BMS does once it latches full) or stops sending limits.
+// bms_reports_full is set by few battery modules, and not by the Growatt LV reader.
 bool only_full_soc_stops_charge(uint16_t soc_pct) {
   if (soc_pct != 100 || event_raised_on_a_joined_pack(EVENT_BATTERY_OVERVOLTAGE) ||
       event_raised_on_a_joined_pack(EVENT_CELL_OVER_VOLTAGE)) {
@@ -172,11 +170,9 @@ bool GivEnergyLvRs485Inverter::setup() {
 }
 
 void GivEnergyLvRs485Inverter::update_values() {
-  // datalayer.battery.status.voltage_dV is 0 until the battery module has decoded a real pack
-  // voltage; datalayer.aggregate keeps a 370 V placeholder meanwhile (see datalayer.h). I wait for
-  // a second look in a row that finds one, so the battery's other frames have arrived too (see
-  // ready_). Once the battery has reported, stay ready even if a later reading is 0 - the FAULT
-  // path already zeroes the limits, so there's nothing unsafe left to hide.
+  // The module answers after two consecutive updates (the constructor counts as the first) that see
+  // a non-zero pack voltage, so the battery's other frames have arrived too (see ready_). It then
+  // stays ready even if a later reading is 0: the FAULT path already zeroes the limits.
   const bool pack_voltage_now = datalayer.battery.status.voltage_dV != 0;
   if (pack_voltage_now && pack_voltage_seen_) {
     ready_ = true;
@@ -263,14 +259,10 @@ void GivEnergyLvRs485Inverter::send_reply() {
   reply_len_ = 0;
 }
 
-// A GivEnergy inverter writes HR4 = 1 when its own HR201 has been set from outside (the app, the
-// cloud or its RS485 port). It sends about ten such writes over 2.4 s in place of its polls, then
-// polls again. A real GivEnergy BMS (3020 and 3022) saves its state and, about 20 s later, does an
-// ordinary reset: it keeps answering polls with its usual values until then, boots normally, and
-// cancels the reset if HR4 = 0 arrives first. So the module restarts the emulator after the same
-// delay if the user accepts restarts from the inverter, and otherwise only reports the request.
-// Nothing in the replies changes before the restart itself, which pauses charge and discharge for
-// its last few seconds like any other restart of the emulator.
+// A GivEnergy inverter writes HR4 = 1, about ten times over 2.4 s, when its own HR201 has been set
+// from outside. Repeated HR4 = 1 writes share the first deadline. HR4 = 0 cancels it. The delay
+// matches the real battery, which keeps answering polls with its usual values for about 20 s and
+// then does an ordinary reset. Without the user's consent the request is only reported.
 void GivEnergyLvRs485Inverter::handle_restart_write(uint8_t device, uint16_t value) {
   if (value == 0) {
     if (restart_pending_) {
@@ -312,14 +304,9 @@ void GivEnergyLvRs485Inverter::restart_emulator() {
 #endif
 }
 
-// HR19's direction bits. In 43 days of one-second captures from a real GivEnergy battery
-// (3,574,094 rows) they were never 0 or 1: only 2 (charging) or 3 (discharging), following the
-// sign of the current with no deadband, and a reading of exactly 0.00 A still carried 2 or 3. So a
-// non-zero current sets the direction, and a zero current keeps the last non-zero one. Holding it
-// at zero, and starting at 3 before any non-zero current since start (the real battery's usual
-// resting value, as a resting pack shows a small discharge), are my choice: the captures show
-// zero readings with either value but not what decides between them. The G3's DSP only tests
-// whether both bits are clear, so this is for fidelity, with no known effect on the inverter.
+// HR19's direction bits: 2 charging, 3 discharging, following the sign of the current with no
+// deadband; a real battery never sends 0 or 1. At zero current keep the previous direction. Start
+// in discharge.
 void GivEnergyLvRs485Inverter::apply_direction_latch(givenergy_lv::Snapshot& s) {
   if (s.current_cA > 0) {
     direction_ = kDirectionCharging;
@@ -340,16 +327,15 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   const uint32_t scaled_cAh = wh_to_cAh(agg.reported_total_capacity_Wh, agg.voltage_dV);
   s.capacity_Ah = saturate16(scaled_cAh / 100);
   s.status = 0x00CC;  // bits 2, 3, 6 and 7, always set on a real battery in normal running
-  // Bits 0 and 1 are the direction: 2 charging, 3 discharging, following the sign of the current
-  // with no deadband. A snapshot has no memory, so exactly zero gives the start value 3 here;
-  // apply_direction_latch() then keeps the last non-zero direction instead (see there).
+  // Bits 0 and 1 are the direction. Zero current gives 3 here; apply_direction_latch() then keeps
+  // the previous direction.
   s.status |= agg.current_dA > 0 ? kDirectionCharging : kDirectionDischarging;
   s.soc_pct = agg.reported_soc / 100;
   s.voltage_cV = agg.voltage_dV * 10;
   s.current_cA = static_cast<int16_t>(std::min(std::max(agg.current_dA * 10, -32000), 32000));
   s.temperature_C = agg.temperature_max_dC / 10;
-  // HR25 only matters to a G3 below firmware 3011 (which uses it instead of HR26/HR27); the real
-  // battery still holds it at 90 A while it cuts HR26/HR27, so only fault zeroes it too.
+  // HR25 only matters to a G3 below firmware 3011 (which uses it instead of HR26/HR27). A real
+  // battery holds it at 90 A while it cuts HR26/HR27, so only a fault zeroes it.
   if (datalayer.system.status.system_status != FAULT) {
     s.limit_cA = kLimitCap_cA;
     s.charge_limit_cA = limit_cA(agg.max_charge_current_dA);
@@ -365,13 +351,13 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.cell_count = (cells >= 1 && cells <= kCells) ? cells : kCells;
   s.pack_voltage_mV = saturate16(agg.voltage_dV * 100u);
   s.current_mA = agg.current_dA * 100;
-  // HR11 above always carries the Wh-derived figure. When one pack reports its rated capacity,
-  // the design capacity is that rating, and the calibrated capacity is the rating times SOH (100%
-  // with no reading) times the SOC window's span, which is 1 while SOC scaling is off. The span is
-  // the one battery_aggregate.cpp scales the energy by, so the two agree, and there is no Wh round
-  // trip to wobble with the voltage. The remaining capacity is the calibrated capacity times the
-  // reported SOC, so the three figures agree. Worked in 0.01 Ah in 64 bits and truncated. Other
-  // batteries and multi-pack installations send the Wh-derived figures.
+  // HR11 carries the Wh-derived figure. When one pack reports its rated capacity, the design
+  // capacity is that rating, the calibrated capacity is the rating times SOH (100% with no reading)
+  // times the SOC window's span (1 while SOC scaling is off, and the span battery_aggregate.cpp
+  // scales the energy by), and the remaining capacity is the calibrated capacity times the reported
+  // SOC. None of the three goes through watt-hours, so they agree and don't move with the voltage.
+  // Worked in 0.01 Ah in 64 bits and truncated. Other batteries and multi-pack installations send
+  // the Wh-derived figures.
   const uint32_t rated_cAh = datalayer.battery.info.rated_capacity_cAh;
   if (rated_cAh != 0 && datalayer.system.info.configured_batteries < 2) {
     s.design_capacity_cAh = rated_cAh;
@@ -398,10 +384,9 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.temp_max_dC = t_max;
   s.temp_min_dC = t_min;
 
-  // HR20 alarm bits: emulating the DSP firmware showed bit 2 (over-voltage) drops its charge
-  // bound to 0 outside a calibration, and to ~180 W during one, lower than the 8 A floor a zero
-  // HR26 leaves; bit 3 (under-voltage) cuts discharge to 10%. Neither faults or latches. A real
-  // GivEnergy battery raised bit 2 for 271 s straight after its last top-up to 57.5 V at the top of charge.
+  // HR20 alarm bits: on the G3, bit 2 (over-voltage) drops the charge bound to 0 outside a
+  // calibration, and to about 180 W during one, lower than the 8 A floor a zero HR26 leaves; bit 3
+  // (under-voltage) cuts discharge to 10%. Neither faults or latches.
   // Bits 2 and 3 go out for a voltage cause: the user's charge-voltage ceiling (bit 2), and the
   // safety layer's pack and cell over- and under-voltage events. Those events come with a zero
   // limit, but a forced recovery charge sets a charge limit over it, so they are checked as well.

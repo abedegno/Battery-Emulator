@@ -6,8 +6,7 @@
 
 // Wire format of the GivEnergy LV battery bus as a G3 inverter polls it.
 // Modbus RTU, except that FC4 replies echo the start address where standard
-// Modbus has a byte count. Sources: bms-analysis docs/01 to docs/03, checked
-// against a G3 capture (September 2026).
+// Modbus has a byte count. The tests hold golden frames from a real battery.
 namespace givenergy_lv {
 
 constexpr size_t kRequestLen = 8;

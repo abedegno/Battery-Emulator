@@ -92,7 +92,7 @@ size_t block2(const Snapshot* s, uint8_t* d) {
     put16(d + 5, s->pack_voltage_mV);
     put16(d + 7, s->cell_sum_mV);
     put32(d + 9, static_cast<uint32_t>(s->current_mA));
-    // Bytes 13-16, 17-20 and 21-24: u32 BE, 0.01 Ah (bms-analysis docs/03, input registers).
+    // Bytes 13-16, 17-20 and 21-24: u32 BE, 0.01 Ah.
     put32(d + 13, s->full_capacity_cAh);
     put32(d + 17, s->design_capacity_cAh);
     put32(d + 21, s->remaining_cAh);
@@ -201,11 +201,7 @@ size_t build_reply(const uint8_t* request, const Snapshot& s, uint8_t* out) {
       return finish(out, 4 + len);
     }
     case 6:
-      // Not an echo. A GivEnergy BMS on firmware 3020 or 3022, which this module presents itself
-      // as, answers a write with the replying pack's own address (1 for the master pack) whichever
-      // slot it was addressed to, the function code, a status byte that is always 0 (it sends 0
-      // for registers it ignores and for out-of-range values too) and the CRC. Firmware 4009 to
-      // 4011, the later LV battery, replies with 8 bytes instead, which is neither an echo nor this.
+      // Firmware 3022 acknowledges a write with the master address, FC6, a zero status and the CRC.
       out[0] = kPackDevice;
       out[1] = function;
       out[2] = 0;
