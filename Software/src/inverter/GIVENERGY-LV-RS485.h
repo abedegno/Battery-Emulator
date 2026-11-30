@@ -43,7 +43,7 @@ class GivEnergyLvRs485Inverter : public Rs485InverterProtocol {
   // real battery takes the write addressed to any device up to 6.
   static constexpr uint16_t kRestartRegister = 4;
   static constexpr uint8_t kRestartMaxDevice = 6;
-  // A real GivEnergy BMS (3020 and 3022) resets 1000 passes of its 20 ms task after the write.
+  // A real GivEnergy BMS (3020 and 3022) resets about 20 s after the write.
   static constexpr uint64_t kRestartDelayMs = 20000;
   // A G3 sends about ten restart writes over 2.4 s. A declined request is reported again only
   // after this long without one, so one burst raises the event once.

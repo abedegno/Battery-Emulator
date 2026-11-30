@@ -23,7 +23,7 @@ constexpr uint32_t kClockSeed = 0x389D0000;
 // GivTCP's Home Assistant entities carry over.
 constexpr char kSerial[] = "EM2026G001";
 constexpr uint16_t kFirmware = 3022;     // firmware 3011 and later selects HR26/HR27 on a G3
-constexpr uint16_t kLimitCap_cA = 9000;  // 90 A: a real battery holds HR25 at 90 A
+constexpr uint16_t kLimitCap_cA = 9000;  // 90 A: HR25 on a real battery, and the cap for HR26/HR27
 // The G3 accepts cell readings strictly between 2200 and 3700 mV and silently drops anything
 // outside that, so clamp one step inside those bounds, not onto them.
 constexpr uint16_t kCellMin_mV = 2201;
@@ -55,7 +55,7 @@ uint16_t saturate16(uint32_t value) {
 }
 
 // Battery modules derive Wh from Ah x the measured pack voltage, so convert back with that same
-// voltage: cAh = Wh * 1000 / voltage_dV. A zero voltage is taken as 51.2 V rather than divided by.
+// voltage: cAh = Wh * 1000 / voltage_dV. A zero voltage (not decoded yet) is taken as 51.2 V.
 uint32_t wh_to_cAh(uint32_t wh, uint16_t voltage_dV) {
   const uint16_t dV = voltage_dV != 0 ? voltage_dV : 512;
   return static_cast<uint32_t>(static_cast<uint64_t>(wh) * 1000 / dV);
@@ -94,9 +94,13 @@ JoinedPacks joined_packs() {
            (battery3 && datalayer.system.status.battery3_allowed_contactor_closing) ? &datalayer.battery3 : nullptr}};
 }
 
-static_assert(EVENT_BATTERY3_OVERVOLTAGE == EVENT_BATTERY_OVERVOLTAGE + 2 &&
+static_assert(EVENT_BATTERY2_OVERVOLTAGE == EVENT_BATTERY_OVERVOLTAGE + 1 &&
+                  EVENT_BATTERY3_OVERVOLTAGE == EVENT_BATTERY_OVERVOLTAGE + 2 &&
+                  EVENT_BATTERY2_UNDERVOLTAGE == EVENT_BATTERY_UNDERVOLTAGE + 1 &&
                   EVENT_BATTERY3_UNDERVOLTAGE == EVENT_BATTERY_UNDERVOLTAGE + 2 &&
+                  EVENT_CELL_OVER_VOLTAGE_BAT2 == EVENT_CELL_OVER_VOLTAGE + 1 &&
                   EVENT_CELL_OVER_VOLTAGE_BAT3 == EVENT_CELL_OVER_VOLTAGE + 2 &&
+                  EVENT_CELL_UNDER_VOLTAGE_BAT2 == EVENT_CELL_UNDER_VOLTAGE + 1 &&
                   EVENT_CELL_UNDER_VOLTAGE_BAT3 == EVENT_CELL_UNDER_VOLTAGE + 2,
               "Per-battery event variants must stay contiguous");
 // A per-battery event raised for any joined pack. e is the pack 1 variant; packs 2 and 3 follow it.
@@ -225,8 +229,8 @@ void GivEnergyLvRs485Inverter::receive() {
 }
 
 void GivEnergyLvRs485Inverter::handle_request(uint32_t now_ms) {
-  // A valid request means the inverter is alive on the bus even if we're not ready to answer it
-  // yet: don't let a slow battery module get the inverter reported missing.
+  // A valid request means the inverter is alive on the bus even before the module is ready to
+  // answer it: don't let a slow battery module get the inverter reported missing.
   incoming_message_counter_ = RS485_HEALTHY;
   if (!inverter_detected_) {
     inverter_detected_ = true;
@@ -400,8 +404,7 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
                              event_raised_on_a_joined_pack(EVENT_CELL_UNDER_VOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
-  // A zero limit alone still lets the G3 pass a small current, so the matching bit goes out with it;
-  // a fault raises both. A real GivEnergy BMS raises bits 2 and 3 only for a voltage cause.
+  // Also raised on any zero limit or a fault, so the G3 passes no current at all.
   if (over_voltage || fault || battery_stops_charge) {
     s.alarms |= kAlarmFull;
   }
