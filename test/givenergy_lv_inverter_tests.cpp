@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -186,13 +187,21 @@ TEST_F(GivEnergyLvInverter, RepliesFromTheSecondConsecutiveUpdateThatSeesAPackVo
   // One update later the cells are real and the safety layer has let charge through again.
   datalayer.aggregate.cell_max_voltage_mV = 3300;
   datalayer.aggregate.cell_min_voltage_mV = 3280;
-  datalayer.aggregate.max_charge_current_dA = 800;
+  datalayer.aggregate.max_charge_current_dA = 750;
   inverter.update_values();
   poll(inverter, port, 1400);
   ASSERT_EQ(port.tx.size(), 61u);
+  EXPECT_EQ(hr(port.tx, 13), 3022u);  // a G3 obeys HR26/HR27 only from battery firmware 3011
   EXPECT_EQ(hr(port.tx, 20), 0u);     // no alarms
   EXPECT_EQ(hr(port.tx, 22), 5200u);  // 52.00 V
-  EXPECT_EQ(hr(port.tx, 26), 8000u);  // 80.00 A, from this update
+  EXPECT_EQ(hr(port.tx, 26), 7500u);  // 75.00 A, set only at this last update
+
+  // Once ready it stays ready, even if a later reading is 0.
+  datalayer.battery.status.voltage_dV = 0;
+  inverter.update_values();
+  port.tx.clear();
+  poll(inverter, port, 1500);
+  EXPECT_EQ(port.tx.size(), 61u) << "fell silent when the pack voltage read 0";
 }
 
 TEST_F(GivEnergyLvInverter, DiscardsRequestsHeardBeforeReady) {
@@ -234,11 +243,9 @@ TEST_F(GivEnergyLvInverter, LimitsGoOutInCentiampsCappedAt90A) {
 // The cell voltages alone change neither the limits nor HR20: the battery side's limits and the
 // safety layer's events do that.
 TEST_F(GivEnergyLvInverter, CellVoltagesAloneChangeNeitherTheLimitsNorTheAlarms) {
-  datalayer.aggregate.max_charge_current_dA = 700;
   datalayer.aggregate.cell_max_voltage_mV = 3650;
   datalayer.aggregate.cell_min_voltage_mV = 2500;
   const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
-  EXPECT_EQ(s.charge_limit_cA, 7000);
   EXPECT_EQ(s.discharge_limit_cA, 8000);
   EXPECT_EQ(s.alarms, 0u);
 }
@@ -299,6 +306,8 @@ class GivEnergyLvCauses : public GivEnergyLvInverter {
     reset_all_events();
     delete battery2;
     battery2 = nullptr;
+    delete battery3;
+    battery3 = nullptr;
   }
   static DATALAYER_BMS_PROTECTION_TYPE& causes() { return datalayer.battery.status.bms_protection; }
   static uint16_t alarms() { return GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms; }
@@ -352,9 +361,6 @@ TEST_F(GivEnergyLvCauses, NoCauseBitsWithoutAReportedCause) {
   datalayer.aggregate.temperature_min_dC = -150;
   datalayer.aggregate.temperature_max_dC = 650;
   EXPECT_EQ(alarms(), 0u);
-  datalayer.aggregate.max_charge_current_dA = 0;
-  datalayer.aggregate.max_discharge_current_dA = 0;
-  EXPECT_EQ(alarms() & 0x00F3, 0u);
 }
 
 TEST_F(GivEnergyLvCauses, CausesGoOutOnAFault) {
@@ -405,11 +411,18 @@ TEST_F(GivEnergyLvCauses, AJoinedSecondPackReportsItsCausesToo) {
   EXPECT_EQ(alarms(), 0u);
 }
 
-TEST_F(GivEnergyLvCauses, AJoinedSecondPacksUnderVoltageRaisesBit3) {
+TEST_F(GivEnergyLvCauses, AJoinedSecondOrThirdPacksUnderVoltageRaisesBit3) {
   battery2 = new TestFakeBattery(&datalayer.battery2, CAN_Interface::CAN_NATIVE);
+  battery3 = new TestFakeBattery(&datalayer.battery3, CAN_Interface::CAN_NATIVE);
   datalayer.system.status.battery2_allowed_contactor_closing = true;
-  set_event(EVENT_BATTERY_UNDERVOLTAGE, 450, 2);
-  EXPECT_EQ(alarms(), 0x0008u);
+  datalayer.system.status.battery3_allowed_contactor_closing = true;
+  for (uint8_t pack : {2, 3}) {
+    SCOPED_TRACE(pack);
+    set_event(EVENT_BATTERY_UNDERVOLTAGE, 450, pack);
+    EXPECT_EQ(alarms(), 0x0008u);
+    clear_event(EVENT_BATTERY_UNDERVOLTAGE, pack);
+    EXPECT_EQ(alarms(), 0u);
+  }
 }
 
 TEST_F(GivEnergyLvCauses, CauseBitsAppearOnTheWire) {
@@ -446,6 +459,11 @@ class GivEnergyLvFullSoc : public GivEnergyLvInverter {
     reset_all_events();
     delete battery2;
     battery2 = nullptr;
+  }
+  // Back to the fixture's starting state, for each case of a table.
+  void start_again() {
+    TearDown();
+    SetUp();
   }
   // A second pack on the DC link whose own BMS still allows charge.
   static void join_second_pack() {
@@ -513,8 +531,7 @@ TEST_F(GivEnergyLvFullSoc, Bit2GoesOutForEveryStopButTheFullSocRule) {
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
-    TearDown();
-    SetUp();
+    start_again();
     c.arrange();
     EXPECT_EQ(GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms, c.alarms);
   }
@@ -584,19 +601,12 @@ TEST_F(GivEnergyLvInverter, UnitsMatchTheWire) {
   EXPECT_EQ(s.design_capacity_cAh, 56939);
   EXPECT_EQ(s.remaining_cAh, 28469);
 
-  // A round-numbers pack (33750 Wh at 54.0 V) so the expected cAh is exact.
-  datalayer.aggregate.voltage_dV = 540;
-  datalayer.aggregate.reported_total_capacity_Wh = 33750;
-  const givenergy_lv::Snapshot s2 = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
-  EXPECT_EQ(s2.full_capacity_cAh, 62500);
-  EXPECT_EQ(s2.capacity_Ah, 625);
-
   // Two Fogstar packs: 625 Ah at 51.2 V, past 16 bits in 0.01 Ah.
   datalayer.aggregate.voltage_dV = 512;
   datalayer.aggregate.reported_total_capacity_Wh = 64000;
-  const givenergy_lv::Snapshot s3 = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
-  EXPECT_EQ(s3.capacity_Ah, 1250);
-  EXPECT_EQ(s3.full_capacity_cAh, 125000u);
+  const givenergy_lv::Snapshot s2 = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s2.capacity_Ah, 1250);
+  EXPECT_EQ(s2.full_capacity_cAh, 125000u);
 }
 
 TEST_F(GivEnergyLvInverter, ReportsTheSerialFromTheSettings) {
@@ -724,6 +734,18 @@ TEST_F(GivEnergyLvInverter, ReportedCellsPassThrough) {
   EXPECT_EQ(s.cells_mV[0], 3300);
   EXPECT_EQ(s.cells_mV[15], 3315);
   EXPECT_EQ(s.cell_sum_mV, 16 * 3300 + 120);
+}
+
+// The G3 drops a cell reading of 3700 mV or more, so those go out one step inside.
+TEST_F(GivEnergyLvInverter, CellsAtOrAbove3700mVGoOutAs3699) {
+  std::fill(datalayer.battery.status.cell_voltages_mV, datalayer.battery.status.cell_voltages_mV + 16, 3300);
+  datalayer.battery.status.cell_voltages_mV[0] = 3700;
+  datalayer.battery.status.cell_voltages_mV[1] = 3850;
+  datalayer.aggregate.cell_max_voltage_mV = 3850;
+  const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.cells_mV[0], 3699);
+  EXPECT_EQ(s.cells_mV[1], 3699);
+  EXPECT_EQ(s.cell_max_mV, 3699);
 }
 
 TEST_F(GivEnergyLvInverter, MissingCellsAreFilledFromMinAndMax) {

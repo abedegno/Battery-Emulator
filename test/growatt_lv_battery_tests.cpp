@@ -401,6 +401,20 @@ TEST(GrowattLvLowestTemperature, A0x322MoreThanFiveSecondsOldIsNotUsedUntilAFres
   set_millis64(0);
 }
 
+// A fresh 0x322 that fits is not used while 0x311 is more than 5 s old.
+TEST(GrowattLvLowestTemperature, AFresh0x322IsNotUsedWhile0x311IsStale) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  set_millis64(6000);
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
+  set_millis64(0);
+}
+
 TEST(GrowattLvLowestTemperature, A0x322ThatFitsIsReplacedByOneThatDoesNot) {
   datalayer = DataLayer();
   set_millis64(0);
