@@ -95,12 +95,12 @@ JoinedPacks joined_packs() {
            (battery3 && datalayer.system.status.battery3_allowed_contactor_closing) ? &datalayer.battery3 : nullptr}};
 }
 
-// A per-battery event raised for any joined pack. e is the pack 1 variant; packs 2 and 3 follow it.
 static_assert(EVENT_BATTERY3_OVERVOLTAGE == EVENT_BATTERY_OVERVOLTAGE + 2 &&
                   EVENT_BATTERY3_UNDERVOLTAGE == EVENT_BATTERY_UNDERVOLTAGE + 2 &&
                   EVENT_CELL_OVER_VOLTAGE_BAT3 == EVENT_CELL_OVER_VOLTAGE + 2 &&
                   EVENT_CELL_UNDER_VOLTAGE_BAT3 == EVENT_CELL_UNDER_VOLTAGE + 2,
               "Per-battery event variants must stay contiguous");
+// A per-battery event raised for any joined pack. e is the pack 1 variant; packs 2 and 3 follow it.
 bool event_raised_on_a_joined_pack(EVENTS_ENUM_TYPE e) {
   const JoinedPacks joined = joined_packs();
   for (int i = 0; i < 3; i++) {
@@ -368,7 +368,8 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
     const uint64_t span =
         (datalayer.battery_settings.soc_scaling_active && top > bottom) ? (uint32_t)(top - bottom) : 10000u;
     s.full_capacity_cAh = (uint32_t)(rated_cAh * soh_pptt * span / 100000000u);
-    s.remaining_cAh = (uint32_t)((uint64_t)s.full_capacity_cAh * agg.reported_soc / 10000u);
+    s.remaining_cAh =
+        std::min(s.full_capacity_cAh, (uint32_t)((uint64_t)s.full_capacity_cAh * agg.reported_soc / 10000u));
   } else {
     s.design_capacity_cAh = scaled_cAh;
     s.full_capacity_cAh = scaled_cAh;

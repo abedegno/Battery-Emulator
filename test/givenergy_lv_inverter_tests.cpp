@@ -679,6 +679,7 @@ TEST_F(GivEnergyLvCapacity, CalibratedAndRemainingCapacityComeFromTheRatingHealt
       {false, true, 9500, 5000, 29830, 14915},    // 31400 * 95%, then * 50%
       {false, true, 10000, 3000, 31400, 9420},    // 31400 * 30%
       {false, true, 10000, 10000, 31400, 31400},  // full: remaining equals calibrated
+      {false, true, 10000, 10100, 31400, 31400},  // an SoC over 100% doesn't take remaining past calibrated
       {false, false, 9500, 5000, 31400, 15700},   // no health reading
       {true, true, 9500, 5000, 25355, 12677},     // 31400 * 95% * 85%, then * 50%
       {true, true, 10000, 5000, 26690, 13345},    // 31400 * 85%, then * 50%
