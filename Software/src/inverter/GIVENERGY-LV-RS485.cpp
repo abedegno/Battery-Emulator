@@ -590,7 +590,8 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // safety layer's pack and cell over- and under-voltage events. With kVoltageBitsForEveryStop they
   // also go out whenever the battery side allows no charge (its BMS disabled charging or stopped
   // sending limits, the safety layer applied a limit) or no discharge, whatever the cause, and on a
-  // fault. The safety layer's events come with a zero limit, so that rule already covers them; I
+  // fault. The safety layer's events come with a zero limit, so that rule already covers them
+  // (except in a forced recovery charge, which sets a charge limit over the safety layer's zero); I
   // check them here too so a real cell or pack over- or under-voltage still raises its bit if the
   // rule is ever switched off, as on a real GivEnergy battery.
   const bool fault = datalayer.system.status.system_status == FAULT;
