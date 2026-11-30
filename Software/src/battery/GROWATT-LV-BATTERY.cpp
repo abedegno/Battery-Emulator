@@ -79,7 +79,9 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
     case 0x314:  // Remaining/full capacity (0.01Ah), delta-V, cycle count
       remaining_cAh = read_u16_be(rx_frame, 0);
       full_cAh = read_u16_be(rx_frame, 2);
-      datalayer.battery.status.cycle_count = read_u16_be(rx_frame, 6);
+      if (rx_frame.DLC >= 8) {
+        datalayer.battery.status.cycle_count = read_u16_be(rx_frame, 6);
+      }
       have_314 = true;
       break;
 
@@ -90,8 +92,7 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
       // 1-0 battery type.
       force_chg_1 = (rx_frame.data.u8[0] & 0x20) != 0;  // bit 5
       force_chg_2 = (rx_frame.data.u8[0] & 0x10) != 0;  // bit 4
-      // The enable bits are only used before the first 0x311 arrives; 0x311's
-      // status bits are authoritative after that.
+      // The enable bits are used only until the first 0x311 arrives.
       if (!have_311) {
         discharge_en = (rx_frame.data.u8[0] & 0x40) != 0;  // bit 6
         charge_en = (rx_frame.data.u8[0] & 0x80) != 0;     // bit 7
@@ -131,15 +132,13 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
       datalayer.battery.status.cell_voltages_mV[15] = read_u16_be(rx_frame, 6);
       break;
 
-    case 0x322: {  // Not in the published protocol; see below
-      // A Seplos BMS in its Growatt mode sends 0x322 with bytes 0-1 the highest temperature (equal to
-      // 0x313's) and bytes 2-3 the lowest (0.1 degC, signed). Some GBLI6532 packs also send an
-      // undocumented 0x322 with a layout that isn't known, so a frame that does not fit the Seplos
-      // layout is ignored. The check is made here, against the 0x313 sent just before it in the same
-      // burst.
+    case 0x322: {  // Not in the published protocol
+      // A Seplos BMS sends bytes 0-1 the highest temperature (equal to 0x313's) and bytes 2-3 the
+      // lowest (0.1 degC, signed). Some GBLI6532 packs send a 0x322 of unknown layout, so a frame
+      // that does not fit this one, checked against the 0x313 just before it, is ignored.
       const int16_t highest_dC = read_s16_be(rx_frame, 0);
       const int16_t lowest_dC = read_s16_be(rx_frame, 2);
-      have_322 = have_313 && highest_dC == temp_dC && lowest_dC <= highest_dC;
+      have_322 = rx_frame.DLC >= 4 && have_313 && highest_dC == temp_dC && lowest_dC <= highest_dC;
       if (have_322) {
         temp_min_dC_322 = lowest_dC;
         last_322_millis = millis();
@@ -211,9 +210,8 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.status.remaining_capacity_Wh = ((uint32_t)remaining_cAh * (uint32_t)pack_v_cV) / 10000;
   }
 
-  // 0x314's full capacity is the full-charge capacity in Growatt's protocol; a Seplos BMS holds it
-  // at the pack's rating, so it is passed on as the rated capacity as it is, without the Wh
-  // conversion above.
+  // 0x314's full capacity is the full-charge capacity in Growatt's protocol. A Seplos BMS holds it at the
+  // pack's rating; on a pack that reports a learned full-charge capacity there, that is published as the rating.
   if (have_314) {
     datalayer.battery.info.rated_capacity_cAh = full_cAh;
   }
@@ -229,13 +227,11 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.info.max_design_voltage_dV = cvl;
   }
 
-  // 0x313 carries one temperature, reported as the highest. A 0x322 that fits the Seplos layout
-  // carries the pack's lowest, which is used while it is fresh by the same rule as the other frames
-  // (no more than LIMITS_STALE_MS old and the limits not stale), so a pack that stops sending 0x322
-  // can't leave a frozen lowest beside a live highest. Otherwise the lowest falls back to the 0x313
-  // temperature.
+  // 0x313 carries one temperature, used as the highest. The lowest is the 0x322 lowest while that is
+  // fresh (the same rule as the limits), and never above the 0x313 temperature.
   const bool min_temp_fresh = have_322 && ((millis() - last_322_millis) <= LIMITS_STALE_MS) && !limits_stale;
-  datalayer.battery.status.temperature_min_dC = min_temp_fresh ? temp_min_dC_322 : temp_dC;
+  datalayer.battery.status.temperature_min_dC =
+      (min_temp_fresh && temp_min_dC_322 < temp_dC) ? temp_min_dC_322 : temp_dC;
   datalayer.battery.status.temperature_max_dC = temp_dC;
 
   uint16_t cell_max = 0;
@@ -278,29 +274,15 @@ void GrowattLvBattery::update_values() {
   datalayer.system.status.battery_allows_contactor_closing = have_311 && (prot1 == 0) && (prot2 == 0);
 
   // The protection causes an inverter protocol may pass on (see bms_protection in datalayer.h).
-  // Bit positions are from the protocol document (V1.04, 0x312 tables 1 and 2); no capture yet
-  // shows them set.
-  //
-  // A Seplos BMS (Fogstar's packs) never sets those protection bits. The decompiled Seplos 1.43l
-  // and 1.5d firmware sets the matching warning bits in bytes 2 and 3 instead (at the positions the
-  // same document gives), and shows the stop itself only as a zero limit or a cleared enable bit in
-  // 0x311. So a warning bit also raises its cause while the pack refuses that direction: charge
-  // causes need charge refused, discharge causes (over-current too) need discharge refused. A
-  // warning with its direction still allowed raises nothing. Fogstar's own build of 1.6 is assumed
-  // to do the same; no capture shows these bits set yet.
-  //
-  // They expire like the limits: once 0x312 is more than LIMITS_STALE_MS old, or once the limits
-  // themselves have gone stale (the reader's loss-of-battery path), the last flags are no longer
-  // news, so all go back to clear ("no cause known") until a fresh 0x312 arrives. The zero limits
-  // of a stale 0x311 are therefore never taken as the pack refusing a direction.
+  // Protection bits report a cause directly. A warning counts as a cause only while a fresh 0x311
+  // refuses that direction. Causes expire when either frame goes stale.
   const bool causes_stale = !have_312 || ((millis() - last_312_millis) > LIMITS_STALE_MS) || limits_stale;
   auto& causes = datalayer.battery.status.bms_protection;
   if (causes_stale) {
     causes = DATALAYER_BMS_PROTECTION_TYPE();
   } else {
-    // Refused means the limit published above is zero because of the pack's own 0x311 (enable bit
-    // clear or a zero limit); limits_stale is false here. Before the first 0x311 the zero limits
-    // are only the power-on default, so nothing is refused yet and warnings raise nothing.
+    // Refused: the pack's own 0x311 has the enable bit clear or a zero limit. Before the first
+    // 0x311 nothing is refused.
     const bool charge_refused = have_311 && (!charge_en || ccl_dA == 0);
     const bool discharge_refused = have_311 && (!discharge_en || dcl_dA == 0);
     causes.discharge_over_current = (prot1 & PROT1_DISCHARGE_OVER_CURRENT) != 0 ||

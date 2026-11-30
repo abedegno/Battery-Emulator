@@ -38,9 +38,7 @@
 // packs) could otherwise leave stale limits published forever with no
 // missing-event ever firing (github.com/dalathegreat/Battery-Emulator/issues/3034).
 // The protection causes published from 0x312 (bms_protection) expire the same
-// way: they clear when 0x312 is more than LIMITS_STALE_MS old or the limits
-// have gone stale. A 0x312 warning bit also raises its cause while a fresh
-// 0x311 refuses that direction (see update_values()).
+// way (see update_values()).
 //
 // From protocol V1.03, the per-cell frames 0x315-0x318 are optional and 0x319
 // carries the highest/lowest cell voltage. In a parallel bank 0x319 counts
@@ -115,10 +113,8 @@ class GrowattLvBattery : public CanBattery {
   static const uint8_t PROT2_CHARGE_OVER_TEMPERATURE = 0x40;
   static const uint8_t PROT2_DISCHARGE_UNDER_TEMPERATURE = 0x20;
   static const uint8_t PROT2_CHARGE_UNDER_TEMPERATURE = 0x10;
-  // The matching warnings in bytes 2 (table 3) and 3 (table 4), at the same positions. A Seplos BMS
-  // (decompiled 1.43l and 1.5d) sets these and never the protection bits above; a warning becomes a
-  // cause only while the pack also refuses that direction (see update_values()). Byte 2 bit 6, the
-  // charge over-current warning, has no cause to go to.
+  // The matching warnings in bytes 2 (table 3) and 3 (table 4), at the same positions (see
+  // update_values()). Byte 2 bit 6, the charge over-current warning, has no cause to go to.
   static const uint8_t WARN1_DISCHARGE_OVER_CURRENT = 0x80;
   static const uint8_t WARN2_DISCHARGE_OVER_TEMPERATURE = 0x80;
   static const uint8_t WARN2_CHARGE_OVER_TEMPERATURE = 0x40;
@@ -160,8 +156,7 @@ class GrowattLvBattery : public CanBattery {
   uint8_t prot1 = 0, prot2 = 0, warn1 = 0, warn2 = 0;
   uint8_t pack_count = 1;
   bool have_312 = false;
-  // uint32_t for the same reason as last_311_millis. Ages the protection causes published from
-  // prot1/prot2, against the same LIMITS_STALE_MS (0x312 comes at 1 Hz with 0x311).
+  // uint32_t for the same reason as last_311_millis. Ages the protection causes.
   uint32_t last_312_millis = 0;
 
   uint16_t remaining_cAh = 0;  // 0.01Ah units
@@ -185,9 +180,7 @@ class GrowattLvBattery : public CanBattery {
   uint16_t max_cell_mV_319 = 0;
   uint16_t min_cell_mV_319 = 0;
 
-  // 0x322 bytes 2-3: the pack's lowest temperature (0.1 degC), kept only from a frame with the
-  // Seplos layout and used for temperature_min_dC while fresh - see handle_incoming_can_frame() and
-  // update_values().
+  // 0x322 bytes 2-3: the pack's lowest temperature (0.1 degC), from a frame with the Seplos layout.
   int16_t temp_min_dC_322 = 0;
   bool have_322 = false;
   // uint32_t for the same reason as last_311_millis.

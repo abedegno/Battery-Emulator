@@ -300,6 +300,17 @@ TEST(GrowattLvCycleCount, Frame0x314Bytes6And7AreTheCycleCount) {
   EXPECT_EQ(datalayer.battery.status.cycle_count, 300);
 }
 
+TEST(GrowattLvCycleCount, AShort0x314GivesNoCycleCountButKeepsTheCapacities) {
+  datalayer = DataLayer();
+  GrowattLvBattery b;
+  CAN_frame f = Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x01, 0x2C});
+  f.DLC = 6;
+  b.handle_incoming_can_frame(f);
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.cycle_count, 0);
+  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);
+}
+
 TEST(GrowattLvCycleCount, NoCycleCountBefore0x314) {
   datalayer = DataLayer();
   GrowattLvBattery b;
@@ -412,6 +423,33 @@ TEST(GrowattLvLowestTemperature, ASubZeroMinimumStaysNegative) {
   EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 0);
 }
 
+// The layout check compares signed values on both sides.
+TEST(GrowattLvLowestTemperature, A0x322WithASubZeroHighestIsAccepted) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0xFF, 0xEC, 0x1E, 0x64}));  // -2.0C
+  b.handle_incoming_can_frame(Frame(0x322, {0xFF, 0xEC, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}));  // -2.0C, -5.0C
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, -50);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, -20);
+}
+
+TEST(GrowattLvLowestTemperature, A0x322ShorterThanFourBytesIsIgnored) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  CAN_frame f = Frame322At6_7C();
+  f.DLC = 3;
+  b.handle_incoming_can_frame(f);
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
+}
+
 // 0x322 is used only when it has the layout a Seplos BMS sends: bytes 0-1 equal to the 0x313
 // temperature and bytes 2-3 no higher than that.
 
@@ -464,6 +502,22 @@ TEST(GrowattLvLowestTemperature, ANewer0x313BeforeTheUpdateKeepsTheLowest) {
   b.update_values();
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
   EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 77);
+}
+
+// A newer 0x313 below the kept lowest, before its own 0x322 arrives, lowers the lowest with it.
+TEST(GrowattLvLowestTemperature, TheLowestIsNeverAboveTheHighest) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+  b.handle_incoming_can_frame(Frame313At7_6C());
+  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4C, 0x00, 0x4B, 0x01, 0x01, 0x1E, 0x1E}));  // 7.6C, 7.5C
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 75);
+  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x46, 0x1E, 0x64}));  // 7.0C
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 70);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 70);
 }
 
 // ---- Protection causes (0x312) ----
