@@ -906,7 +906,7 @@ TEST_F(GivEnergyLvInverter, FullCapacityNoLongerClampsAt16Bits) {
   EXPECT_EQ(s.full_capacity_cAh, 125000u);
 }
 
-// A Fogstar ECO: 314 Ah rated, 16780 Wh reported, at 95% health.
+// A Fogstar ECO: 314 Ah rated, 16780 Wh reported, at 95% health, in a 10 to 95% SOC window.
 class GivEnergyLvCapacity : public GivEnergyLvInverter {
  protected:
   void SetUp() override {
@@ -916,26 +916,49 @@ class GivEnergyLvCapacity : public GivEnergyLvInverter {
     datalayer.aggregate.voltage_dV = 534;
     datalayer.battery.status.soh_pptt = 9500;
     datalayer.battery.status.soh_available = true;
+    datalayer.battery_settings.min_percentage = 1000;
+    datalayer.battery_settings.max_percentage = 9500;
   }
 };
 
-TEST_F(GivEnergyLvCapacity, DesignCapacityIsTheRatedCapacityAndStaysPutAsTheVoltageMoves) {
+TEST_F(GivEnergyLvCapacity, DesignAndCalibratedCapacityStayPutAsTheVoltageMoves) {
   datalayer.battery_settings.soc_scaling_active = true;
+  datalayer.battery_settings.min_percentage = 0;
+  datalayer.battery_settings.max_percentage = 10000;
+  datalayer.battery.status.soh_pptt = 10000;
   givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.design_capacity_cAh, 31400u);
-  EXPECT_EQ(s.full_capacity_cAh, 31423u);  // 16780 Wh * 1000 / 534 dV
-  EXPECT_EQ(s.capacity_Ah, 314);
+  EXPECT_EQ(s.full_capacity_cAh, 31400u);  // a 0 to 100% window is the same as scaling off
+  EXPECT_EQ(s.capacity_Ah, 314);           // 16780 Wh * 1000 / 534 dV
   datalayer.aggregate.voltage_dV = 548;
   s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.design_capacity_cAh, 31400u);
-  EXPECT_EQ(s.full_capacity_cAh, 30620u);  // 16780 Wh * 1000 / 548 dV
-  EXPECT_EQ(s.capacity_Ah, 306);
+  EXPECT_EQ(s.full_capacity_cAh, 31400u);
+  EXPECT_EQ(s.capacity_Ah, 306);  // 16780 Wh * 1000 / 548 dV
 }
 
 TEST_F(GivEnergyLvCapacity, CalibratedCapacityIsRatedTimesHealthWithScalingOff) {
   datalayer.battery_settings.soc_scaling_active = false;
-  const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.full_capacity_cAh, 29830u);  // 31400 * 95%
+  EXPECT_EQ(s.design_capacity_cAh, 31400u);
+  EXPECT_EQ(s.capacity_Ah, 314);
+  datalayer.battery.status.soh_pptt = 10000;
+  s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.full_capacity_cAh, 31400u);
+  EXPECT_EQ(s.design_capacity_cAh, 31400u);
+  EXPECT_EQ(s.capacity_Ah, 314);
+}
+
+TEST_F(GivEnergyLvCapacity, CalibratedCapacityIsRatedTimesHealthTimesTheWindowWithScalingOn) {
+  datalayer.battery_settings.soc_scaling_active = true;
+  givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.full_capacity_cAh, 25355u);  // 31400 * 95% * 85%
+  EXPECT_EQ(s.design_capacity_cAh, 31400u);
+  EXPECT_EQ(s.capacity_Ah, 314);
+  datalayer.battery.status.soh_pptt = 10000;
+  s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.full_capacity_cAh, 26690u);  // 31400 * 85%
   EXPECT_EQ(s.design_capacity_cAh, 31400u);
   EXPECT_EQ(s.capacity_Ah, 314);
 }
@@ -954,7 +977,7 @@ TEST_F(GivEnergyLvCapacity, SwitchingScalingAtRuntimeMovesOnlyTheCalibratedCapac
   const givenergy_lv::Snapshot off = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(on.design_capacity_cAh, 31400u);
   EXPECT_EQ(off.design_capacity_cAh, 31400u);
-  EXPECT_EQ(on.full_capacity_cAh, 31423u);
+  EXPECT_EQ(on.full_capacity_cAh, 25355u);
   EXPECT_EQ(off.full_capacity_cAh, 29830u);
   EXPECT_EQ(on.capacity_Ah, 314);
   EXPECT_EQ(off.capacity_Ah, 314);

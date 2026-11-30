@@ -6,6 +6,7 @@
 #include "../battery/BATTERIES.h"
 #include "../communication/contactorcontrol/comm_contactorcontrol.h"
 #include "../communication/rs485/comm_rs485.h"
+#include "../datalayer/battery_aggregate.h"
 #include "../datalayer/datalayer.h"
 #include "../devboard/hal/hal.h"
 #include "../devboard/safety/safety.h"
@@ -551,19 +552,21 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   s.pack_voltage_mV = saturate16(agg.voltage_dV * 100u);
   s.current_mA = agg.current_dA * 100;
   // HR11 above always carries the Wh-derived figure. When one pack reports its rated capacity,
-  // the design capacity is that rating, and the calibrated capacity shows its health: the scaled
-  // figure while SOC scaling is on, otherwise the rating times SOH. Other batteries and multi-pack
-  // installations send the Wh-derived figure for both.
+  // the design capacity is that rating, and the calibrated capacity is the rating times SOH (100%
+  // with no reading) times the SOC window's span, which is 1 while SOC scaling is off. The span is
+  // the one battery_aggregate.cpp scales the energy by, so the two agree, and there is no Wh round
+  // trip to wobble with the voltage. Worked in 0.01 Ah in 64 bits and truncated. Other batteries
+  // and multi-pack installations send the Wh-derived figure for both.
   const uint32_t rated_cAh = datalayer.battery.info.rated_capacity_cAh;
   if (rated_cAh != 0 && datalayer.system.info.configured_batteries < 2) {
     s.design_capacity_cAh = rated_cAh;
-    if (datalayer.battery_settings.soc_scaling_active) {
-      s.full_capacity_cAh = scaled_cAh;
-    } else if (datalayer.battery.status.soh_available) {
-      s.full_capacity_cAh = rated_cAh * datalayer.battery.status.soh_pptt / 10000;
-    } else {
-      s.full_capacity_cAh = rated_cAh;
-    }
+    const uint64_t soh_pptt = datalayer.battery.status.soh_available ? datalayer.battery.status.soh_pptt : 10000u;
+    const int32_t bottom = datalayer.battery_settings.min_percentage;
+    const int32_t top = soc_window_top();
+    // Like scale_into_soc_window(), a window with no width scales nothing
+    const uint64_t span =
+        (datalayer.battery_settings.soc_scaling_active && top > bottom) ? (uint32_t)(top - bottom) : 10000u;
+    s.full_capacity_cAh = (uint32_t)(rated_cAh * soh_pptt * span / 100000000u);
   } else {
     s.design_capacity_cAh = scaled_cAh;
     s.full_capacity_cAh = scaled_cAh;
