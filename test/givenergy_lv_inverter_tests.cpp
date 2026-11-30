@@ -997,17 +997,48 @@ TEST_F(GivEnergyLvCapacity, SwitchingScalingAtRuntimeMovesOnlyTheCalibratedCapac
 TEST_F(GivEnergyLvCapacity, ABatteryWithoutARatedCapacityKeepsTheOldFigures) {
   datalayer.battery.info.rated_capacity_cAh = 0;
   datalayer.battery_settings.soc_scaling_active = false;
+  datalayer.aggregate.reported_soc = 3000;
+  datalayer.aggregate.reported_remaining_capacity_Wh = 8000;
   const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.design_capacity_cAh, 31423u);
   EXPECT_EQ(s.full_capacity_cAh, 31423u);
+  EXPECT_EQ(s.remaining_cAh, 14981u);  // 8000 Wh * 1000 / 534 dV
 }
 
 TEST_F(GivEnergyLvCapacity, ASecondPackKeepsTheOldFigures) {
   datalayer.system.info.configured_batteries = 2;
   datalayer.battery_settings.soc_scaling_active = false;
+  datalayer.aggregate.reported_soc = 3000;
+  datalayer.aggregate.reported_remaining_capacity_Wh = 8000;
   const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.design_capacity_cAh, 31423u);
   EXPECT_EQ(s.full_capacity_cAh, 31423u);
+  EXPECT_EQ(s.remaining_cAh, 14981u);
+}
+
+TEST_F(GivEnergyLvCapacity, RemainingCapacityIsCalibratedTimesTheSocWithScalingOff) {
+  datalayer.battery_settings.soc_scaling_active = false;
+  datalayer.battery.status.soh_pptt = 10000;
+  datalayer.aggregate.reported_remaining_capacity_Wh = 8000;
+  datalayer.aggregate.reported_soc = 3000;
+  givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.remaining_cAh, 9420u);  // 31400 * 30%
+  EXPECT_EQ(s.capacity_Ah, 314);
+  datalayer.aggregate.reported_soc = 10000;
+  s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.remaining_cAh, 31400u);
+  EXPECT_EQ(s.remaining_cAh, s.full_capacity_cAh);
+  EXPECT_EQ(s.capacity_Ah, 314);
+}
+
+TEST_F(GivEnergyLvCapacity, RemainingCapacityIsCalibratedTimesTheSocWithScalingOn) {
+  datalayer.battery_settings.soc_scaling_active = true;
+  datalayer.battery.status.soh_pptt = 10000;
+  datalayer.aggregate.reported_remaining_capacity_Wh = 8000;
+  datalayer.aggregate.reported_soc = 5000;
+  const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.remaining_cAh, 13345u);  // 31400 * 85% * 50%
+  EXPECT_EQ(s.capacity_Ah, 314);
 }
 
 TEST_F(GivEnergyLvInverter, SubZeroTemperaturesStayNegative) {

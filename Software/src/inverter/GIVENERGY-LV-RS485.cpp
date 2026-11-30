@@ -383,8 +383,9 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // the design capacity is that rating, and the calibrated capacity is the rating times SOH (100%
   // with no reading) times the SOC window's span, which is 1 while SOC scaling is off. The span is
   // the one battery_aggregate.cpp scales the energy by, so the two agree, and there is no Wh round
-  // trip to wobble with the voltage. Worked in 0.01 Ah in 64 bits and truncated. Other batteries
-  // and multi-pack installations send the Wh-derived figure for both.
+  // trip to wobble with the voltage. The remaining capacity is the calibrated capacity times the
+  // reported SOC, so the three figures agree. Worked in 0.01 Ah in 64 bits and truncated. Other
+  // batteries and multi-pack installations send the Wh-derived figures.
   const uint32_t rated_cAh = datalayer.battery.info.rated_capacity_cAh;
   if (rated_cAh != 0 && datalayer.system.info.configured_batteries < 2) {
     s.design_capacity_cAh = rated_cAh;
@@ -395,11 +396,12 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
     const uint64_t span =
         (datalayer.battery_settings.soc_scaling_active && top > bottom) ? (uint32_t)(top - bottom) : 10000u;
     s.full_capacity_cAh = (uint32_t)(rated_cAh * soh_pptt * span / 100000000u);
+    s.remaining_cAh = (uint32_t)((uint64_t)s.full_capacity_cAh * agg.reported_soc / 10000u);
   } else {
     s.design_capacity_cAh = scaled_cAh;
     s.full_capacity_cAh = scaled_cAh;
+    s.remaining_cAh = wh_to_cAh(agg.reported_remaining_capacity_Wh, agg.voltage_dV);
   }
-  s.remaining_cAh = wh_to_cAh(agg.reported_remaining_capacity_Wh, agg.voltage_dV);
   s.cycles = datalayer.battery.status.cycle_count;
   s.block2_soc_pct = s.soc_pct;
   s.block2_word28 = 0x0E10;
