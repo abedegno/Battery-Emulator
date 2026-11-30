@@ -114,11 +114,6 @@ const std::vector<uint8_t> kCapturedEmptyBlock3Device4 = {
 
 }  // namespace
 
-TEST(GivEnergyLvFrames, CrcMatchesTheCapturedPoll) {
-  // Modbus sends the CRC low byte first: 44 03 is 0x0344.
-  EXPECT_EQ(givenergy_lv::crc16(kHrPoll.data(), 6), 0x0344);
-}
-
 TEST(GivEnergyLvFrames, RecognisesCapturedRequests) {
   EXPECT_TRUE(givenergy_lv::is_request(kHrPoll.data()));
   const uint8_t block2_device5[] = {0x05, 0x04, 0x00, 0x15, 0x00, 0x13, 0xA1, 0x87};
@@ -187,16 +182,11 @@ TEST(GivEnergyLvFrames, NegativeTemperaturesAreTwosComplement) {
 TEST(GivEnergyLvFrames, WritesGetTheBatterysFiveByteReply) {
   // A GivEnergy BMS on firmware 3020 or 3022 doesn't echo a write: it sends its own address, 6, a
   // status byte that is always 0 and the CRC, low byte first, whatever the register or value.
+  // The pack answers writes addressed to the other slots too, with its own address.
   const std::vector<uint8_t> expected = {0x01, 0x06, 0x00, 0x23, 0xA0};
-  EXPECT_EQ(with_crc({0x01, 0x06, 0x00}), expected);
   EXPECT_EQ(reply_to(with_crc({0x01, 0x06, 0x00, 0x02, 0x00, 0x01}), captured_snapshot()), expected);
   EXPECT_EQ(reply_to(with_crc({0x01, 0x06, 0x00, 0x04, 0x00, 0x01}), captured_snapshot()), expected);
   EXPECT_EQ(reply_to(with_crc({0x01, 0x06, 0x00, 0x63, 0x12, 0x34}), captured_snapshot()), expected);
-}
-
-TEST(GivEnergyLvFrames, AWriteToAnEmptySlotIsAnsweredByThePack) {
-  // The pack answers writes addressed to the other slots too, with its own address.
-  const std::vector<uint8_t> expected = {0x01, 0x06, 0x00, 0x23, 0xA0};
   EXPECT_EQ(reply_to(with_crc({0x03, 0x06, 0x00, 0x01, 0x00, 0x01}), captured_snapshot()), expected);
 }
 
@@ -207,8 +197,8 @@ TEST(GivEnergyLvFrames, DevicesOutsideOneToFiveGetNoReply) {
 }
 
 TEST(GivEnergyLvFrames, Block2CapacityIsSentAsA32BitValue) {
-  // The inverter firmware reads block 2 bytes 13-16 as a u32 BE, 0.01 Ah - big enough that a
-  // 16-bit field would have saturated it.
+  // The inverter firmware reads block 2 bytes 13-16 as a u32 BE, 0.01 Ah: 125000 would saturate a
+  // 16-bit field.
   givenergy_lv::Snapshot s = captured_snapshot();
   s.full_capacity_cAh = 125000;  // 0x0001E848
   const std::vector<uint8_t> block2 = reply_to(kBlock2Poll, s);

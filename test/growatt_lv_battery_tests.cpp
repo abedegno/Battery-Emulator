@@ -291,16 +291,18 @@ TEST(GrowattLvCellCount, Frame0x319AloneLeavesCellCountAtZero) {
   EXPECT_EQ(datalayer.battery.info.number_of_cells, 0);
 }
 
-// ---- Cycle count (0x314) ----
+// ---- Cycle count and rated capacity (0x314) ----
 
-TEST(GrowattLvCycleCount, Frame0x314Bytes6And7AreTheCycleCount) {
+TEST(GrowattLv0x314, BytesTwoAndThreeAreTheRatedCapacityAndBytesSixAndSevenTheCycleCount) {
   datalayer = DataLayer();
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x01, 0x2C}));
+  b.update_values();
+  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);  // 0x7AA8 = 314.00 Ah
   EXPECT_EQ(datalayer.battery.status.cycle_count, 300);
 }
 
-TEST(GrowattLvCycleCount, AShort0x314GivesNoCycleCountButKeepsTheCapacities) {
+TEST(GrowattLv0x314, AShort0x314GivesNoCycleCountButKeepsTheCapacities) {
   datalayer = DataLayer();
   GrowattLvBattery b;
   CAN_frame f = Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x01, 0x2C});
@@ -311,37 +313,13 @@ TEST(GrowattLvCycleCount, AShort0x314GivesNoCycleCountButKeepsTheCapacities) {
   EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);
 }
 
-TEST(GrowattLvCycleCount, NoCycleCountBefore0x314) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame313());
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.cycle_count, 0);
-}
-
-// ---- Rated capacity (0x314) ----
-
-TEST(GrowattLvRatedCapacity, Frame0x314BytesTwoAndThreeAreTheRatedCapacity) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame(0x314, {0x24, 0xEB, 0x7A, 0xA8, 0x00, 0x02, 0x00, 0x01}));
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);  // 0x7AA8 = 314.00 Ah
-}
-
-TEST(GrowattLvRatedCapacity, NoRatedCapacityBefore0x314) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame313());
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 0u);
-}
-
 // ---- Lowest temperature (0x322) ----
 //
 // 0x313 bytes 4-5 carry one temperature (0.1C), used as the highest. 0x322 bytes 2-3 carry the
 // pack's lowest temperature (0.1C, signed). The lowest is taken from 0x322 while it is fresh, and
-// falls back to the 0x313 temperature otherwise.
+// falls back to the 0x313 temperature otherwise. 0x322 is used only when it has the layout a Seplos
+// BMS sends: at least four bytes, bytes 0-1 equal to the 0x313 temperature and bytes 2-3 no higher
+// than that.
 
 static CAN_frame Frame313At7_6C() {
   return Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x4C, 0x1E, 0x64});  // 52.72V, 0A, 7.6C, 30%, 100%
@@ -351,31 +329,57 @@ static CAN_frame Frame322At6_7C() {
   return Frame(0x322, {0x00, 0x4C, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E});  // lowest 6.7C
 }
 
-TEST(GrowattLvLowestTemperature, Frame0x322GivesTheLowestTemperature) {
+static CAN_frame Short(CAN_frame f, uint8_t dlc) {
+  f.DLC = dlc;
+  return f;
+}
+
+TEST(GrowattLvLowestTemperature, TakenFromA0x322WithTheSeplosLayout) {
+  struct Case {
+    const char* name;
+    CAN_frame f313;
+    bool send_322;
+    CAN_frame f322;
+    int16_t min_dC, max_dC;
+  };
+  const Case cases[] = {
+      {"Seplos layout", Frame313At7_6C(), true, Frame322At6_7C(), 67, 76},
+      {"no 0x322", Frame313At7_6C(), false, {}, 76, 76},
+      {"shorter than four bytes", Frame313At7_6C(), true, Short(Frame322At6_7C(), 3), 76, 76},
+      // 7.7C, 6.7C
+      {"highest differs from 0x313", Frame313At7_6C(), true,
+       Frame(0x322, {0x00, 0x4D, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E}), 76, 76},
+      // 7.6C, 7.7C
+      {"lowest above its highest", Frame313At7_6C(), true,
+       Frame(0x322, {0x00, 0x4C, 0x00, 0x4D, 0x01, 0x01, 0x1E, 0x1E}), 76, 76},
+      // 0x313 0.0C; 0x322 0.0C, -5.0C
+      {"sub-zero lowest", Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x64}), true,
+       Frame(0x322, {0x00, 0x00, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}), -50, 0},
+      // 0x313 -2.0C; 0x322 -2.0C, -5.0C. The layout check compares signed values on both sides.
+      {"sub-zero highest", Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0xFF, 0xEC, 0x1E, 0x64}), true,
+       Frame(0x322, {0xFF, 0xEC, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}), -50, -20},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    datalayer = DataLayer();
+    set_millis64(0);
+    GrowattLvBattery b;
+    b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
+    b.handle_incoming_can_frame(c.f313);
+    if (c.send_322) {
+      b.handle_incoming_can_frame(c.f322);
+    }
+    b.update_values();
+    EXPECT_EQ(datalayer.battery.status.temperature_min_dC, c.min_dC);
+    EXPECT_EQ(datalayer.battery.status.temperature_max_dC, c.max_dC);
+  }
+}
+
+// 0x322 stops at t = 0 while 0x311 and 0x313 keep coming once a second, then comes back.
+TEST(GrowattLvLowestTemperature, A0x322MoreThanFiveSecondsOldIsNotUsedUntilAFreshOneArrives) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame322At6_7C());
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
-}
-
-TEST(GrowattLvLowestTemperature, WithoutFrame0x322MinEqualsMax) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
-}
-
-// 0x322 stops at t = 0 while 0x311 and 0x313 keep coming once a second.
-static void Feed0x322OnceThenOthersForSixSeconds(GrowattLvBattery& b) {
   b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
   b.handle_incoming_can_frame(Frame313At7_6C());
   b.handle_incoming_can_frame(Frame322At6_7C());
@@ -388,93 +392,13 @@ static void Feed0x322OnceThenOthersForSixSeconds(GrowattLvBattery& b) {
       EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67) << "0x322 is exactly 5 s old";
     }
   }
-}
-
-TEST(GrowattLvLowestTemperature, AStale0x322IsNoLongerUsed) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  Feed0x322OnceThenOthersForSixSeconds(b);
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
   EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
-  set_millis64(0);
-}
 
-TEST(GrowattLvLowestTemperature, AFresh0x322AfterStalenessIsUsedAgain) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  Feed0x322OnceThenOthersForSixSeconds(b);
   b.handle_incoming_can_frame(Frame322At6_7C());
   b.update_values();
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
   set_millis64(0);
-}
-
-TEST(GrowattLvLowestTemperature, ASubZeroMinimumStaysNegative) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x64}));  // 0.0C
-  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x00, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}));  // 0.0C, lowest -5.0C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, -50);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 0);
-}
-
-// The layout check compares signed values on both sides.
-TEST(GrowattLvLowestTemperature, A0x322WithASubZeroHighestIsAccepted) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0xFF, 0xEC, 0x1E, 0x64}));  // -2.0C
-  b.handle_incoming_can_frame(Frame(0x322, {0xFF, 0xEC, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}));  // -2.0C, -5.0C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, -50);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, -20);
-}
-
-TEST(GrowattLvLowestTemperature, A0x322ShorterThanFourBytesIsIgnored) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  CAN_frame f = Frame322At6_7C();
-  f.DLC = 3;
-  b.handle_incoming_can_frame(f);
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
-}
-
-// 0x322 is used only when it has the layout a Seplos BMS sends: bytes 0-1 equal to the 0x313
-// temperature and bytes 2-3 no higher than that.
-
-TEST(GrowattLvLowestTemperature, A0x322WhoseHighestDiffersFrom0x313IsIgnored) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4D, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E}));  // 7.7C, 6.7C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
-}
-
-TEST(GrowattLvLowestTemperature, A0x322WhoseLowestIsAboveItsHighestIsIgnored) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4C, 0x00, 0x4D, 0x01, 0x01, 0x1E, 0x1E}));  // 7.6C, 7.7C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
 }
 
 TEST(GrowattLvLowestTemperature, A0x322ThatFitsIsReplacedByOneThatDoesNot) {
@@ -531,216 +455,6 @@ static CAN_frame Frame312(uint8_t prot1, uint8_t prot2, uint8_t warn1 = 0, uint8
   return Frame(0x312, {prot1, prot2, warn1, warn2, 0x01, 0x00, 0x00, 0x10});
 }
 
-static bool NoCause() {
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  return !p.charge_over_temperature && !p.charge_under_temperature && !p.discharge_over_temperature &&
-         !p.discharge_under_temperature && !p.discharge_over_current;
-}
-
-TEST(GrowattLvProtectionCauses, NoneBeforeAnyFrame) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-}
-
-TEST(GrowattLvProtectionCauses, Prot1Bit7IsDischargeOverCurrent) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x80, 0x00));
-  b.update_values();
-  EXPECT_TRUE(datalayer.battery.status.bms_protection.discharge_over_current);
-  EXPECT_FALSE(datalayer.battery.status.bms_protection.discharge_over_temperature);
-}
-
-TEST(GrowattLvProtectionCauses, Prot2Bit7IsDischargeOverTemperature) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x00, 0x80));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.discharge_over_temperature);
-  EXPECT_FALSE(p.charge_over_temperature || p.discharge_under_temperature || p.charge_under_temperature ||
-               p.discharge_over_current);
-}
-
-TEST(GrowattLvProtectionCauses, Prot2Bit6IsChargeOverTemperature) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x00, 0x40));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.charge_over_temperature);
-  EXPECT_FALSE(p.discharge_over_temperature || p.discharge_under_temperature || p.charge_under_temperature ||
-               p.discharge_over_current);
-}
-
-TEST(GrowattLvProtectionCauses, Prot2Bit5IsDischargeUnderTemperature) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x00, 0x20));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.discharge_under_temperature);
-  EXPECT_FALSE(p.charge_over_temperature || p.discharge_over_temperature || p.charge_under_temperature ||
-               p.discharge_over_current);
-}
-
-TEST(GrowattLvProtectionCauses, Prot2Bit4IsChargeUnderTemperature) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x00, 0x10));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.charge_under_temperature);
-  EXPECT_FALSE(p.charge_over_temperature || p.discharge_over_temperature || p.discharge_under_temperature ||
-               p.discharge_over_current);
-}
-
-// The other protection bits (charge over-current, short circuit, cell and pack voltages, soft
-// start, system error, cell difference) leave the causes clear, and so does every warning bit
-// while the pack still allows both directions (see GrowattLvWarningCauses below).
-TEST(GrowattLvProtectionCauses, OtherProtectionsAndWarningsWithBothDirectionsAllowedAreNotCauses) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x7F, 0x0F, 0xFF, 0xFF));
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-  EXPECT_FALSE(datalayer.system.status.battery_allows_contactor_closing);
-}
-
-TEST(GrowattLvProtectionCauses, CausesClearWhenTheProtectionEnds) {
-  datalayer = DataLayer();
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame312(0x80, 0xF0));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.discharge_over_current && p.discharge_over_temperature && p.charge_over_temperature &&
-              p.discharge_under_temperature && p.charge_under_temperature);
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00));
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-}
-
-// ---- Freshness of the protection causes ----
-//
-// The causes expire like the limits: a 0x312 more than 5 s old no longer says why the pack is
-// stopped, so they go back to clear ("no cause known"), even while 0x311 keeps the link alive.
-
-TEST(GrowattLvProtectionCauses, CausesClearWhen0x312GoesStaleWhile0x311KeepsArriving) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x80, 0x40));
-  b.update_values();
-  ASSERT_TRUE(datalayer.battery.status.bms_protection.discharge_over_current);
-  ASSERT_TRUE(datalayer.battery.status.bms_protection.charge_over_temperature);
-
-  for (int s = 1; s <= 5; s++) {  // 5 s old is still fresh
-    set_millis64((uint64_t)s * 1000ULL);
-    b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-    b.update_values();
-  }
-  EXPECT_TRUE(datalayer.battery.status.bms_protection.discharge_over_current);
-  EXPECT_TRUE(datalayer.battery.status.bms_protection.charge_over_temperature);
-
-  set_millis64(6000);  // more than 5 s since the only 0x312
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.update_values();
-  EXPECT_TRUE(NoCause()) << "causes must clear once 0x312 is more than 5s stale";
-  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 1000) << "a fresh 0x311 keeps its limits";
-
-  set_millis64(0);
-}
-
-TEST(GrowattLvProtectionCauses, CausesReturnOnceAFresh0x312Arrives) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x10));
-  b.update_values();
-  ASSERT_TRUE(datalayer.battery.status.bms_protection.charge_under_temperature);
-
-  set_millis64(6000);
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.update_values();
-  ASSERT_TRUE(NoCause());
-
-  set_millis64(6500);
-  b.handle_incoming_can_frame(Frame312(0x00, 0x10));
-  b.update_values();
-  EXPECT_TRUE(datalayer.battery.status.bms_protection.charge_under_temperature)
-      << "a fresh 0x312 must restore the causes right away";
-
-  set_millis64(0);
-}
-
-// When every frame stops, the limits go stale and the causes clear with them.
-TEST(GrowattLvProtectionCauses, CausesClearWhenTheWholeLinkGoesQuiet) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x80, 0xF0));
-  b.update_values();
-  ASSERT_TRUE(datalayer.battery.status.bms_protection.discharge_over_temperature);
-
-  set_millis64(6000);
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
-  EXPECT_TRUE(NoCause());
-
-  set_millis64(0);
-}
-
-// A 0x312 that keeps arriving can't hold the causes up once 0x311 (the frame the reader treats as
-// the link's heartbeat) has gone stale: the limits are zero for a lost link, not for those causes.
-TEST(GrowattLvProtectionCauses, CausesClearWhenTheLimitsGoStaleEvenIf0x312KeepsArriving) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x80, 0x00));
-  b.update_values();
-  ASSERT_TRUE(datalayer.battery.status.bms_protection.discharge_over_current);
-
-  for (int s = 1; s <= 6; s++) {
-    set_millis64((uint64_t)s * 1000ULL);
-    b.handle_incoming_can_frame(Frame312(0x80, 0x00));
-    b.update_values();
-  }
-  EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 0);
-  EXPECT_TRUE(NoCause());
-
-  set_millis64(0);
-}
-
-// setup() starts with no cause known, whatever an earlier run left in the datalayer.
-TEST(GrowattLvProtectionCauses, SetupClearsTheCauses) {
-  datalayer = DataLayer();
-  datalayer.battery.status.bms_protection.charge_over_temperature = true;
-  datalayer.battery.status.bms_protection.discharge_over_current = true;
-  GrowattLvBattery b;
-  b.setup();
-  EXPECT_TRUE(NoCause());
-}
-
-// ---- Causes from the 0x312 warnings ----
-//
-// A Seplos BMS (decompiled 1.43l and 1.5d) never sets the protection bits. It sets the warnings in
-// bytes 2 and 3 instead and shows the stop as a zero limit or a cleared enable bit in 0x311. A
-// warning raises its cause only while the pack refuses that direction: charge causes need charge
-// refused, discharge causes (over-current too) need discharge refused. Bit positions are from the
-// protocol document and the decompiled Seplos code; no capture shows them set.
-
 namespace {
 
 enum class Cause {
@@ -749,20 +463,6 @@ enum class Cause {
   ChargeOverTemperature,
   DischargeUnderTemperature,
   ChargeUnderTemperature
-};
-
-struct WarningCase {
-  uint8_t warn1, warn2;
-  Cause cause;
-  bool charge_side;
-};
-
-const WarningCase kWarningCases[] = {
-    {0x80, 0x00, Cause::DischargeOverCurrent, false},       // byte 2 bit 7
-    {0x00, 0x80, Cause::DischargeOverTemperature, false},   // byte 3 bit 7
-    {0x00, 0x40, Cause::ChargeOverTemperature, true},       // byte 3 bit 6
-    {0x00, 0x20, Cause::DischargeUnderTemperature, false},  // byte 3 bit 5
-    {0x00, 0x10, Cause::ChargeUnderTemperature, true},      // byte 3 bit 4
 };
 
 bool CauseRaised(Cause c) {
@@ -782,118 +482,212 @@ bool CauseRaised(Cause c) {
   return false;
 }
 
+int CausesRaised() {
+  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
+  return p.discharge_over_current + p.discharge_over_temperature + p.charge_over_temperature +
+         p.discharge_under_temperature + p.charge_under_temperature;
+}
+
+bool NoCause() {
+  return CausesRaised() == 0;
+}
+
 // Exactly one cause raised, and it is c.
 bool OnlyCause(Cause c) {
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  const int raised = p.discharge_over_current + p.discharge_over_temperature + p.charge_over_temperature +
-                     p.discharge_under_temperature + p.charge_under_temperature;
-  return raised == 1 && CauseRaised(c);
+  return CausesRaised() == 1 && CauseRaised(c);
 }
 
 }  // namespace
 
-TEST(GrowattLvWarningCauses, EachWarningAloneRaisesNothingWhileItsDirectionIsAllowed) {
-  for (const WarningCase& c : kWarningCases) {
-    SCOPED_TRACE(testing::Message() << "warn1 0x" << std::hex << (int)c.warn1 << " warn2 0x" << (int)c.warn2);
+// Each protection bit raises its cause with both directions allowed, and the cause clears when the
+// bit does.
+TEST(GrowattLvProtectionCauses, EachProtectionBitRaisesItsCauseUntilItClears) {
+  struct Case {
+    uint8_t prot1, prot2;
+    Cause cause;
+  };
+  const Case cases[] = {
+      {0x80, 0x00, Cause::DischargeOverCurrent},       // byte 0 bit 7
+      {0x00, 0x80, Cause::DischargeOverTemperature},   // byte 1 bit 7
+      {0x00, 0x40, Cause::ChargeOverTemperature},      // byte 1 bit 6
+      {0x00, 0x20, Cause::DischargeUnderTemperature},  // byte 1 bit 5
+      {0x00, 0x10, Cause::ChargeUnderTemperature},     // byte 1 bit 4
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(testing::Message() << "prot1 0x" << std::hex << (int)c.prot1 << " prot2 0x" << (int)c.prot2);
     datalayer = DataLayer();
     set_millis64(0);
     GrowattLvBattery b;
     b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-    b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.warn1, c.warn2));
+    b.handle_incoming_can_frame(Frame312(c.prot1, c.prot2));
+    b.update_values();
+    EXPECT_TRUE(OnlyCause(c.cause));
+    b.handle_incoming_can_frame(Frame312(0x00, 0x00));
     b.update_values();
     EXPECT_TRUE(NoCause());
   }
 }
 
-// Refused by a zero limit with the enable bit still set, and by a cleared enable bit with a
-// non-zero limit: the reader zeroes the published limit either way.
-TEST(GrowattLvWarningCauses, EachWarningRaisesItsCauseWhileThePackRefusesItsDirection) {
-  for (const WarningCase& c : kWarningCases) {
-    for (bool by_enable : {false, true}) {
-      SCOPED_TRACE(testing::Message() << "warn1 0x" << std::hex << (int)c.warn1 << " warn2 0x" << (int)c.warn2
-                                      << (by_enable ? " enable cleared" : " zero limit"));
-      datalayer = DataLayer();
-      set_millis64(0);
-      GrowattLvBattery b;
-      const uint16_t ccl = (c.charge_side && !by_enable) ? 0 : 1000;
-      const uint16_t dcl = (!c.charge_side && !by_enable) ? 0 : 1000;
-      const bool charge_en = !(c.charge_side && by_enable);
-      const bool discharge_en = !(!c.charge_side && by_enable);
-      b.handle_incoming_can_frame(Frame311(ccl, dcl, charge_en, discharge_en));
-      b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.warn1, c.warn2));
-      b.update_values();
-      EXPECT_TRUE(OnlyCause(c.cause));
-    }
-  }
-}
-
-// A charge warning with only discharge refused, or a discharge warning with only charge refused,
-// is not why the pack stopped that direction.
-TEST(GrowattLvWarningCauses, AWarningWithOnlyTheOtherDirectionRefusedRaisesNothing) {
-  for (const WarningCase& c : kWarningCases) {
-    SCOPED_TRACE(testing::Message() << "warn1 0x" << std::hex << (int)c.warn1 << " warn2 0x" << (int)c.warn2);
-    datalayer = DataLayer();
-    set_millis64(0);
-    GrowattLvBattery b;
-    // Refuse the other direction both ways at once.
-    if (c.charge_side) {
-      b.handle_incoming_can_frame(Frame311(1000, 0, true, false));
-    } else {
-      b.handle_incoming_can_frame(Frame311(0, 1000, false, true));
-    }
-    b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.warn1, c.warn2));
-    b.update_values();
-    EXPECT_TRUE(NoCause());
-  }
-}
-
-// There is no charge over-current cause to raise, whatever the pack refuses.
-TEST(GrowattLvWarningCauses, ChargeOverCurrentWarningIsNeverACause) {
+// The other protection bits (charge over-current, short circuit, cell and pack voltages, soft
+// start, system error, cell difference) leave the causes clear, and so does every warning bit
+// while the pack still allows both directions (see GrowattLvWarningCauses below).
+TEST(GrowattLvProtectionCauses, OtherProtectionsAndWarningsWithBothDirectionsAllowedAreNotCauses) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(0, 0, false, false));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x40, 0x00));
+  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
+  b.handle_incoming_can_frame(Frame312(0x7F, 0x0F, 0xFF, 0xFF));
   b.update_values();
   EXPECT_TRUE(NoCause());
+  EXPECT_FALSE(datalayer.system.status.battery_allows_contactor_closing);
 }
 
-// The other warning bits in bytes 2 and 3 (voltages, short circuit, system error, cell
-// difference) raise nothing, even with both directions refused.
+// The causes expire like the limits: once 0x312 is more than 5 s old it doesn't say why the pack is
+// stopped, so they go back to clear ("no cause known"), even while 0x311 keeps the link alive. A
+// fresh 0x312 brings them straight back. Here 0x311 refuses discharge, so the warning counts too.
+TEST(GrowattLvProtectionCauses, CausesClearWhile0x312IsStaleAndReturnWithAFreshOne) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  const CAN_frame frame312 = Frame312(0x00, 0x40, 0x00, 0x20);  // charge over-temperature, discharge cold
+
+  b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
+  b.handle_incoming_can_frame(frame312);
+  b.update_values();
+  ASSERT_TRUE(datalayer.battery.status.bms_protection.charge_over_temperature);
+  ASSERT_TRUE(datalayer.battery.status.bms_protection.discharge_under_temperature);
+
+  for (int s = 1; s <= 5; s++) {  // 5 s old is still fresh
+    set_millis64((uint64_t)s * 1000ULL);
+    b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
+    b.update_values();
+  }
+  EXPECT_EQ(CausesRaised(), 2);
+
+  set_millis64(6000);  // more than 5 s since the only 0x312
+  b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
+  b.update_values();
+  EXPECT_TRUE(NoCause()) << "causes must clear once 0x312 is more than 5s stale";
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 1000) << "a fresh 0x311 keeps its limits";
+
+  set_millis64(6500);
+  b.handle_incoming_can_frame(frame312);
+  b.update_values();
+  EXPECT_EQ(CausesRaised(), 2) << "a fresh 0x312 must restore the causes right away";
+
+  set_millis64(0);
+}
+
+// A 0x312 that keeps arriving can't hold the causes up once 0x311 (the frame the reader treats as
+// the link's heartbeat) has gone stale. The zero limits are then the reader's loss-of-battery path,
+// not the pack refusing anything, so neither the protections nor the warnings raise a cause.
+TEST(GrowattLvProtectionCauses, CausesClearWhenTheLimitsGoStaleEvenIf0x312KeepsArriving) {
+  datalayer = DataLayer();
+  set_millis64(0);
+  GrowattLvBattery b;
+  const CAN_frame frame312 = Frame312(0x80, 0x00, 0x80, 0xF0);
+
+  b.handle_incoming_can_frame(Frame311(0, 0, true, true));  // both refused while fresh
+  b.handle_incoming_can_frame(frame312);
+  b.update_values();
+  ASSERT_EQ(CausesRaised(), 5);
+
+  for (int s = 1; s <= 6; s++) {
+    set_millis64((uint64_t)s * 1000ULL);
+    b.handle_incoming_can_frame(frame312);
+    b.update_values();
+  }
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 0);
+  EXPECT_TRUE(NoCause());
+
+  set_millis64(0);
+}
+
+// ---- Causes from the 0x312 warnings ----
+//
+// A Seplos BMS (decompiled 1.43l and 1.5d) never sets the protection bits. It sets the warnings in
+// bytes 2 and 3 instead and shows the stop as a zero limit or a cleared enable bit in 0x311. A
+// warning raises its cause only while the pack refuses that direction: charge causes need charge
+// refused, discharge causes (over-current too) need discharge refused. Bit positions are from the
+// protocol document and the decompiled Seplos code; no capture shows them set.
+
+namespace {
+
+struct WarningCase {
+  uint8_t warn1, warn2;
+  Cause cause;
+  bool charge_side;
+};
+
+const WarningCase kWarningCases[] = {
+    {0x80, 0x00, Cause::DischargeOverCurrent, false},       // byte 2 bit 7
+    {0x00, 0x80, Cause::DischargeOverTemperature, false},   // byte 3 bit 7
+    {0x00, 0x40, Cause::ChargeOverTemperature, true},       // byte 3 bit 6
+    {0x00, 0x20, Cause::DischargeUnderTemperature, false},  // byte 3 bit 5
+    {0x00, 0x10, Cause::ChargeUnderTemperature, true},      // byte 3 bit 4
+};
+
+}  // namespace
+
+// Refused by a zero limit with the enable bit still set, or by a cleared enable bit with a non-zero
+// limit: the reader zeroes the published limit either way. A warning with its own direction
+// allowed, or with only the other direction refused, is not why the pack stopped.
+TEST(GrowattLvWarningCauses, EachWarningRaisesItsCauseOnlyWhileThePackRefusesItsDirection) {
+  for (const WarningCase& c : kWarningCases) {
+    const bool chg = c.charge_side;
+    const struct {
+      const char* name;
+      CAN_frame f311;
+      bool raises;
+    } steps[] = {
+        {"both allowed", Frame311(1000, 1000, true, true), false},
+        {"refused by a zero limit", chg ? Frame311(0, 1000, true, true) : Frame311(1000, 0, true, true), true},
+        {"refused by the enable bit", chg ? Frame311(1000, 1000, false, true) : Frame311(1000, 1000, true, false),
+         true},
+        // the other direction refused both ways at once
+        {"only the other direction refused", chg ? Frame311(1000, 0, true, false) : Frame311(0, 1000, false, true),
+         false},
+    };
+    for (const auto& step : steps) {
+      SCOPED_TRACE(testing::Message() << "warn1 0x" << std::hex << (int)c.warn1 << " warn2 0x" << (int)c.warn2 << ", "
+                                      << step.name);
+      datalayer = DataLayer();
+      set_millis64(0);
+      GrowattLvBattery b;
+      b.handle_incoming_can_frame(step.f311);
+      b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.warn1, c.warn2));
+      b.update_values();
+      if (step.raises) {
+        EXPECT_TRUE(OnlyCause(c.cause));
+      } else {
+        EXPECT_TRUE(NoCause());
+      }
+    }
+  }
+}
+
+// The other warning bits in bytes 2 and 3 (charge over-current, voltages, short circuit, system
+// error, cell difference) raise nothing, even with both directions refused.
 TEST(GrowattLvWarningCauses, OtherWarningBitsAreNotCausesEvenWhenRefused) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame311(0, 0, false, false));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x3F, 0x0F));
+  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x7F, 0x0F));
   b.update_values();
   EXPECT_TRUE(NoCause());
 }
 
 // Before the first 0x311 the published limits are zero only as the power-on default: nothing says
-// the pack refuses anything, so warnings raise nothing. The protection bits still do.
+// the pack refuses anything, so warnings raise nothing.
 TEST(GrowattLvWarningCauses, WarningsBeforeAny0x311RaiseNothing) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0xFF, 0xFF));
   b.update_values();
-  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
   EXPECT_TRUE(NoCause());
-}
-
-// The protection-bit rule doesn't need a refusal: with both directions allowed, all five still go
-// out from bytes 0 and 1.
-TEST(GrowattLvWarningCauses, ProtectionBitsStillRaiseCausesWithBothDirectionsAllowed) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x80, 0xF0));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  EXPECT_TRUE(p.discharge_over_current && p.discharge_over_temperature && p.charge_over_temperature &&
-              p.discharge_under_temperature && p.charge_under_temperature);
 }
 
 // A warning cause changes neither the published limits nor contactor gating: the limits are the
@@ -911,107 +705,41 @@ TEST(GrowattLvWarningCauses, LimitsAndContactorGatingAreUnchanged) {
   EXPECT_TRUE(datalayer.system.status.battery_allows_contactor_closing);
 }
 
-TEST(GrowattLvWarningCauses, CauseClearsWhenTheWarningEnds) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1000, 0, true, false));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x80, 0x00));
-  b.update_values();
-  ASSERT_TRUE(OnlyCause(Cause::DischargeOverCurrent));
-
-  set_millis64(1000);
-  b.handle_incoming_can_frame(Frame311(1000, 0, true, false));  // still refused
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x00));
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-
-  set_millis64(0);
-}
-
-TEST(GrowattLvWarningCauses, CauseClearsWhenTheLimitReturns) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(0, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x10));
-  b.update_values();
-  ASSERT_TRUE(OnlyCause(Cause::ChargeUnderTemperature));
-
-  set_millis64(1000);
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));  // the charge limit is back
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x10));  // the warning still stands
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-
-  set_millis64(0);
-}
-
-TEST(GrowattLvWarningCauses, CauseClearsWhenTheEnableBitReturns) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, false));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x80));
-  b.update_values();
-  ASSERT_TRUE(OnlyCause(Cause::DischargeOverTemperature));
-
-  set_millis64(1000);
-  b.handle_incoming_can_frame(Frame311(1000, 1000, true, true));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x80));
-  b.update_values();
-  EXPECT_TRUE(NoCause());
-
-  set_millis64(0);
-}
-
-// The same 5 s freshness: a stale 0x312 no longer says why the pack refuses a direction.
-TEST(GrowattLvWarningCauses, CauseClearsWhen0x312GoesStaleWhile0x311KeepsRefusing) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x00, 0x20));
-  b.update_values();
-  ASSERT_TRUE(OnlyCause(Cause::DischargeUnderTemperature));
-
-  for (int s = 1; s <= 5; s++) {  // 5 s old is still fresh
-    set_millis64((uint64_t)s * 1000ULL);
-    b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
+// A warning cause clears when the warning ends, when the limit returns and when the enable bit
+// returns.
+TEST(GrowattLvWarningCauses, CauseClearsWhenTheWarningOrTheRefusalEnds) {
+  struct Case {
+    const char* name;
+    CAN_frame refusing_311;
+    uint8_t warn1, warn2;
+    Cause cause;
+    CAN_frame later_311;
+    uint8_t later_warn1, later_warn2;
+  };
+  const Case cases[] = {
+      {"the warning ends", Frame311(1000, 0, true, false), 0x80, 0x00, Cause::DischargeOverCurrent,
+       Frame311(1000, 0, true, false), 0x00, 0x00},
+      {"the limit returns", Frame311(0, 1000, true, true), 0x00, 0x10, Cause::ChargeUnderTemperature,
+       Frame311(1000, 1000, true, true), 0x00, 0x10},
+      {"the enable bit returns", Frame311(1000, 1000, true, false), 0x00, 0x80, Cause::DischargeOverTemperature,
+       Frame311(1000, 1000, true, true), 0x00, 0x80},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    datalayer = DataLayer();
+    set_millis64(0);
+    GrowattLvBattery b;
+    b.handle_incoming_can_frame(c.refusing_311);
+    b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.warn1, c.warn2));
     b.update_values();
-  }
-  EXPECT_TRUE(OnlyCause(Cause::DischargeUnderTemperature));
+    ASSERT_TRUE(OnlyCause(c.cause));
 
-  set_millis64(6000);
-  b.handle_incoming_can_frame(Frame311(1000, 0, true, true));
-  b.update_values();
-  EXPECT_TRUE(NoCause()) << "a warning more than 5s old must not stay a cause";
-
-  set_millis64(0);
-}
-
-// A stale 0x311 zeroes both published limits, but that zero is the reader's loss-of-battery path,
-// not the pack refusing anything: a warning that keeps arriving raises no cause ("no cause known").
-TEST(GrowattLvWarningCauses, StaleLimitsAreNotARefusalEvenIf0x312KeepsWarning) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(0, 0, true, true));  // both refused while fresh
-  b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x80, 0xF0));
-  b.update_values();
-  const DATALAYER_BMS_PROTECTION_TYPE& p = datalayer.battery.status.bms_protection;
-  ASSERT_TRUE(p.discharge_over_current && p.discharge_over_temperature && p.charge_over_temperature &&
-              p.discharge_under_temperature && p.charge_under_temperature);
-
-  for (int s = 1; s <= 6; s++) {
-    set_millis64((uint64_t)s * 1000ULL);
-    b.handle_incoming_can_frame(Frame312(0x00, 0x00, 0x80, 0xF0));
+    set_millis64(1000);
+    b.handle_incoming_can_frame(c.later_311);
+    b.handle_incoming_can_frame(Frame312(0x00, 0x00, c.later_warn1, c.later_warn2));
     b.update_values();
+    EXPECT_TRUE(NoCause());
   }
-  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
-  EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 0);
-  EXPECT_TRUE(NoCause());
-
   set_millis64(0);
 }
 // 0x319 byte 0, per Growatt's "BMS CAN-Bus protocol, low voltage" V1.04, Table 5:

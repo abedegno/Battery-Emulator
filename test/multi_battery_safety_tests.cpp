@@ -466,8 +466,8 @@ TEST_F(MultiBatterySafetyTest, BmsReportedEmptyRaisesBatteryEmpty) {
   EXPECT_EQ(datalayer.aggregate.max_charge_power_W, 5000u);
 }
 
-/* The cell warnings used to stay active until a restart or "Clear events", long after the cell
-   had come back. Each warning follows its block and the block's hysteresis. */
+/* Each cell warning follows its block and the block's hysteresis, so it clears once the cell has
+   come back, without a restart or "Clear events". */
 TEST_F(MultiBatterySafetyTest, CellOvervoltageClearsWithTheChargeBlock) {
   const uint16_t ceiling_mV = datalayer.battery.info.max_cell_voltage_mV;
 
