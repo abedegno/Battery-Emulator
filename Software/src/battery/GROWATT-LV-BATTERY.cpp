@@ -131,11 +131,21 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
       datalayer.battery.status.cell_voltages_mV[15] = read_u16_be(rx_frame, 6);
       break;
 
-    case 0x322:  // Bytes 2-3: the pack's lowest temperature (0.1 degC, signed)
-      temp_min_dC_322 = read_s16_be(rx_frame, 2);
-      have_322 = true;
-      last_322_millis = millis();
+    case 0x322: {  // Not in the published protocol; see below
+      // A Seplos BMS in its Growatt mode sends 0x322 with bytes 0-1 the highest temperature (equal to
+      // 0x313's) and bytes 2-3 the lowest (0.1 degC, signed). Some GBLI6532 packs also send an
+      // undocumented 0x322 with a layout that isn't known, so a frame that does not fit the Seplos
+      // layout is ignored. The check is made here, against the 0x313 sent just before it in the same
+      // burst.
+      const int16_t highest_dC = read_s16_be(rx_frame, 0);
+      const int16_t lowest_dC = read_s16_be(rx_frame, 2);
+      have_322 = have_313 && highest_dC == temp_dC && lowest_dC <= highest_dC;
+      if (have_322) {
+        temp_min_dC_322 = lowest_dC;
+        last_322_millis = millis();
+      }
       break;
+    }
 
     // 0x320 (manufacturer/version/date), 0x321 (update status) and the
     // undocumented IDs some GBLI6532 packs also emit (0x323-0x330) are
@@ -218,10 +228,11 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.info.max_design_voltage_dV = cvl;
   }
 
-  // 0x313 carries one temperature, reported as the highest. 0x322 carries the pack's lowest, which
-  // is used while it is fresh by the same rule as the other frames (no more than LIMITS_STALE_MS
-  // old and the limits not stale), so a pack that stops sending 0x322 can't leave a frozen lowest
-  // beside a live highest. Otherwise the lowest falls back to the 0x313 temperature.
+  // 0x313 carries one temperature, reported as the highest. A 0x322 that fits the Seplos layout
+  // carries the pack's lowest, which is used while it is fresh by the same rule as the other frames
+  // (no more than LIMITS_STALE_MS old and the limits not stale), so a pack that stops sending 0x322
+  // can't leave a frozen lowest beside a live highest. Otherwise the lowest falls back to the 0x313
+  // temperature.
   const bool min_temp_fresh = have_322 && ((millis() - last_322_millis) <= LIMITS_STALE_MS) && !limits_stale;
   datalayer.battery.status.temperature_min_dC = min_temp_fresh ? temp_min_dC_322 : temp_dC;
   datalayer.battery.status.temperature_max_dC = temp_dC;

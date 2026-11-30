@@ -185,8 +185,9 @@ class GrowattLvBattery : public CanBattery {
   uint16_t max_cell_mV_319 = 0;
   uint16_t min_cell_mV_319 = 0;
 
-  // 0x322 bytes 2-3: the pack's lowest temperature (0.1 degC), used for temperature_min_dC while
-  // fresh - see update_values().
+  // 0x322 bytes 2-3: the pack's lowest temperature (0.1 degC), kept only from a frame with the
+  // Seplos layout and used for temperature_min_dC while fresh - see handle_incoming_can_frame() and
+  // update_values().
   int16_t temp_min_dC_322 = 0;
   bool have_322 = false;
   // uint32_t for the same reason as last_311_millis.
