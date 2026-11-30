@@ -572,6 +572,27 @@ TEST_F(GivEnergyLvCauses, PackVoltageEventsAreVoltageCauses) {
   EXPECT_EQ(alarms(), 0u);
 }
 
+// The safety layer's cell voltage events raise bits 2 and 3 themselves. They too come with a zero
+// limit, so the "any stop" rule already covers them; here the limits stay open, so only the event
+// itself can raise the bit.
+TEST_F(GivEnergyLvCauses, CellOverVoltageEventRaisesBit2Directly) {
+  set_event(EVENT_CELL_OVER_VOLTAGE, 0);
+  const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.alarms, 0x0004u);
+  EXPECT_EQ(s.charge_limit_cA, 8000);
+  clear_event(EVENT_CELL_OVER_VOLTAGE);
+  EXPECT_EQ(alarms(), 0u);
+}
+
+TEST_F(GivEnergyLvCauses, CellUnderVoltageEventRaisesBit3Directly) {
+  set_event(EVENT_CELL_UNDER_VOLTAGE, 0);
+  const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.alarms, 0x0008u);
+  EXPECT_EQ(s.discharge_limit_cA, 8000);
+  clear_event(EVENT_CELL_UNDER_VOLTAGE);
+  EXPECT_EQ(alarms(), 0u);
+}
+
 // A second pack on the DC link reports its own causes; one held off the link doesn't count.
 TEST_F(GivEnergyLvCauses, AJoinedSecondPackReportsItsCausesToo) {
   battery2 = new TestFakeBattery(&datalayer.battery2, CAN_Interface::CAN_NATIVE);

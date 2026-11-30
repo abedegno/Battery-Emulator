@@ -587,14 +587,18 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // HR26 leaves; bit 3 (under-voltage) cuts discharge to 10%. Neither faults or latches. A real
   // GivEnergy battery raised bit 2 for 271 s straight after its last top-up to 57.5 V at the top of charge.
   // Bits 2 and 3 go out for a voltage cause: the user's charge-voltage ceiling (bit 2), and the
-  // safety layer's pack over- and under-voltage events. With kVoltageBitsForEveryStop they also go
-  // out whenever the battery side allows no charge (its BMS disabled charging or stopped sending
-  // limits, the safety layer applied a limit) or no discharge, whatever the cause, and on a fault.
+  // safety layer's pack and cell over- and under-voltage events. With kVoltageBitsForEveryStop they
+  // also go out whenever the battery side allows no charge (its BMS disabled charging or stopped
+  // sending limits, the safety layer applied a limit) or no discharge, whatever the cause, and on a
+  // fault. The safety layer's events come with a zero limit, so that rule already covers them; I
+  // check them here too so a real cell or pack over- or under-voltage still raises its bit if the
+  // rule is ever switched off, as on a real GivEnergy battery.
   const bool fault = datalayer.system.status.system_status == FAULT;
   const bool user_ceiling_reached = datalayer.battery_settings.user_set_voltage_limits_active &&
                                     agg.voltage_dV >= datalayer.battery_settings.max_user_set_charge_voltage_dV;
-  const bool over_voltage = user_ceiling_reached || event_raised(EVENT_BATTERY_OVERVOLTAGE);
-  const bool under_voltage = event_raised(EVENT_BATTERY_UNDERVOLTAGE);
+  const bool over_voltage =
+      user_ceiling_reached || event_raised(EVENT_BATTERY_OVERVOLTAGE) || event_raised(EVENT_CELL_OVER_VOLTAGE);
+  const bool under_voltage = event_raised(EVENT_BATTERY_UNDERVOLTAGE) || event_raised(EVENT_CELL_UNDER_VOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
   if (over_voltage || (kVoltageBitsForEveryStop && (fault || battery_stops_charge))) {
