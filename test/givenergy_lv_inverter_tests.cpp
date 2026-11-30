@@ -136,7 +136,7 @@ TEST_F(GivEnergyLvInverter, AnswersWritesWithTheFiveByteReplyAndIgnoresItsOwnRep
   port.feed(write);
   inverter.receive();
 
-  port.feed(reply);  // the transceiver hearing our own reply, already on the wire before we send it
+  port.feed(reply);  // the transceiver echoing our 5-byte reply, then the next poll, in one read
   port.feed(kHrPoll);
   set_millis64(1075);
   inverter.receive();
@@ -246,6 +246,7 @@ TEST_F(GivEnergyLvInverter, CellVoltagesAloneChangeNeitherTheLimitsNorTheAlarms)
   datalayer.aggregate.cell_max_voltage_mV = 3650;
   datalayer.aggregate.cell_min_voltage_mV = 2500;
   const auto s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
+  EXPECT_EQ(s.charge_limit_cA, 8000);
   EXPECT_EQ(s.discharge_limit_cA, 8000);
   EXPECT_EQ(s.alarms, 0u);
 }
@@ -308,6 +309,7 @@ class GivEnergyLvCauses : public GivEnergyLvInverter {
     battery2 = nullptr;
     delete battery3;
     battery3 = nullptr;
+    GivEnergyLvInverter::TearDown();
   }
   static DATALAYER_BMS_PROTECTION_TYPE& causes() { return datalayer.battery.status.bms_protection; }
   static uint16_t alarms() { return GivEnergyLvRs485Inverter::snapshot_from_datalayer().alarms; }
@@ -460,6 +462,7 @@ class GivEnergyLvFullSoc : public GivEnergyLvInverter {
     reset_all_events();
     delete battery2;
     battery2 = nullptr;
+    GivEnergyLvInverter::TearDown();
   }
   // Back to the fixture's starting state, for each case of a table.
   void start_again() {
@@ -585,7 +588,7 @@ TEST_F(GivEnergyLvInverter, UnitsMatchTheWire) {
   datalayer.aggregate.voltage_dV = 562;
   datalayer.aggregate.current_dA = -123;
   datalayer.aggregate.reported_soc = 9700;
-  datalayer.aggregate.reported_total_capacity_Wh = 32000;  // the Fogstar
+  datalayer.aggregate.reported_total_capacity_Wh = 32000;  // two 314 Ah 16S LFP packs
   datalayer.aggregate.reported_remaining_capacity_Wh = 16000;
   const givenergy_lv::Snapshot s = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
   EXPECT_EQ(s.voltage_cV, 5620);
@@ -602,7 +605,7 @@ TEST_F(GivEnergyLvInverter, UnitsMatchTheWire) {
   EXPECT_EQ(s.design_capacity_cAh, 56939);
   EXPECT_EQ(s.remaining_cAh, 28469);
 
-  // Two Fogstar packs: 625 Ah at 51.2 V, past 16 bits in 0.01 Ah.
+  // Twice that: 1250 Ah at 51.2 V, past 16 bits in 0.01 Ah.
   datalayer.aggregate.voltage_dV = 512;
   datalayer.aggregate.reported_total_capacity_Wh = 64000;
   const givenergy_lv::Snapshot s2 = GivEnergyLvRs485Inverter::snapshot_from_datalayer();
@@ -632,7 +635,7 @@ TEST_F(GivEnergyLvInverter, AnEmptyOrInvalidSerialSettingReportsTheDefault) {
   }
 }
 
-// A Fogstar ECO: 314 Ah rated, 16780 Wh reported, at 95% health, in a 10 to 95% SOC window.
+// A 314 Ah 16S LFP pack: 314 Ah rated, 16780 Wh reported, at 95% health, in a 10 to 95% SOC window.
 class GivEnergyLvCapacity : public GivEnergyLvInverter {
  protected:
   void SetUp() override {

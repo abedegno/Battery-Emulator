@@ -620,11 +620,10 @@ TEST(GrowattLvProtectionCauses, CausesClearWhenTheLimitsGoStaleEvenIf0x312KeepsA
 
 // ---- Causes from the 0x312 warnings ----
 //
-// A Seplos BMS (decompiled 1.43l and 1.5d) never sets the protection bits. It sets the warnings in
-// bytes 2 and 3 instead and shows the stop as a zero limit or a cleared enable bit in 0x311. A
-// warning raises its cause only while the pack refuses that direction: charge causes need charge
-// refused, discharge causes (over-current too) need discharge refused. Bit positions are from the
-// protocol document and the decompiled Seplos code; no capture shows them set.
+// A Seplos BMS never sets the protection bits. It sets the warnings in bytes 2 and 3 and shows the
+// stop as a zero limit or a cleared enable bit in 0x311. A warning raises its cause only while the
+// pack refuses that direction. Bit positions are from the protocol document; no capture shows them
+// set.
 
 namespace {
 
