@@ -42,20 +42,6 @@ constexpr uint16_t kAlarmChargeOverTemperature = 0x0020;
 constexpr uint16_t kAlarmDischargeUnderTemperature = 0x0040;
 constexpr uint16_t kAlarmChargeUnderTemperature = 0x0080;
 
-// Whether a stop with no voltage cause also raises bit 2 (no charge) or bit 3 (no discharge): a
-// fault, a temperature or over-current stop, or a battery side that stops for a reason it doesn't
-// give. A real GivEnergy BMS doesn't: it raises bits 2 and 3 only for an over- or under-voltage,
-// so a temperature stop goes out as HR26 = 0 with bit 5 or 7 alone, and the G3's DSP still lets
-// about 1 A of charge through (2 A of discharge for HR27 = 0). With bit 2 raised the DSP's charge
-// bound drops to a hard 0 instead, and bit 3 does the same for discharge. The module has always
-// done that, so it still does; set this to false to match the real battery. The cause bits go out
-// either way. The test HardStopBitsAlsoGoOutForStopsWithoutAVoltageCause flips with it, and so do
-// the older tests that expect bit 2 or 3 for a fault or a zero limit. With false, a pack's own
-// over- or under-voltage protection that reaches the module only as a zero limit raises no bit 2
-// or 3 either: battery modules publish no voltage cause, so only the voltage causes listed in
-// snapshot_from_datalayer() would raise them.
-constexpr bool kVoltageBitsForEveryStop = true;
-
 uint16_t clamp_cell(uint16_t mV) {
   return std::min(std::max(mV, kCellMin_mV), kCellMax_mV);
 }
@@ -417,13 +403,8 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
   // HR26 leaves; bit 3 (under-voltage) cuts discharge to 10%. Neither faults or latches. A real
   // GivEnergy battery raised bit 2 for 271 s straight after its last top-up to 57.5 V at the top of charge.
   // Bits 2 and 3 go out for a voltage cause: the user's charge-voltage ceiling (bit 2), and the
-  // safety layer's pack and cell over- and under-voltage events. With kVoltageBitsForEveryStop they
-  // also go out whenever the battery side allows no charge (its BMS disabled charging or stopped
-  // sending limits, the safety layer applied a limit) or no discharge, whatever the cause, and on a
-  // fault. The safety layer's events come with a zero limit, so that rule already covers them
-  // (except in a forced recovery charge, which sets a charge limit over the safety layer's zero); I
-  // check them here too so a real cell or pack over- or under-voltage still raises its bit if the
-  // rule is ever switched off, as on a real GivEnergy battery.
+  // safety layer's pack and cell over- and under-voltage events. Those events come with a zero
+  // limit, but a forced recovery charge sets a charge limit over it, so they are checked as well.
   const bool fault = datalayer.system.status.system_status == FAULT;
   const bool user_ceiling_reached = datalayer.battery_settings.user_set_voltage_limits_active &&
                                     agg.voltage_dV >= datalayer.battery_settings.max_user_set_charge_voltage_dV;
@@ -433,10 +414,13 @@ givenergy_lv::Snapshot GivEnergyLvRs485Inverter::snapshot_from_datalayer() {
                              event_raised_on_a_joined_pack(EVENT_CELL_UNDER_VOLTAGE);
   const bool battery_stops_charge = agg.max_charge_current_dA == 0 && !only_full_soc_stops_charge(s.soc_pct);
   const bool battery_stops_discharge = agg.max_discharge_current_dA == 0;
-  if (over_voltage || (kVoltageBitsForEveryStop && (fault || battery_stops_charge))) {
+  // A zero limit alone leaves the inverter a small residual current, so the matching bit goes out
+  // with it, and with both on a fault, whatever the cause. A real GivEnergy BMS raises bits 2 and 3
+  // only for a voltage cause.
+  if (over_voltage || fault || battery_stops_charge) {
     s.alarms |= kAlarmFull;
   }
-  if (under_voltage || (kVoltageBitsForEveryStop && (fault || battery_stops_discharge))) {
+  if (under_voltage || fault || battery_stops_discharge) {
     s.alarms |= kAlarmEmpty;
   }
   // The causes the battery side reports, whatever bits 2 and 3 do.

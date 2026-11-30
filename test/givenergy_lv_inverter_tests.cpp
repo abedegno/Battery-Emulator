@@ -429,7 +429,7 @@ TEST_F(GivEnergyLvInverter, NoAlarmsInNormalRunning) {
 // A real GivEnergy BMS (3020 and 3022) raises HR20 bit 0 for a discharge over-current protection
 // and bits 4 to 7 for over- and under-temperature protections in each direction. The module takes
 // them from the protections the battery module reports (bms_protection in the datalayer). Bits 2
-// and 3 keep going out for every stop as before (kVoltageBitsForEveryStop).
+// and 3 go out for every stop.
 
 namespace {
 
@@ -497,10 +497,9 @@ TEST_F(GivEnergyLvCauses, NoCauseBitsWithoutAReportedCause) {
   EXPECT_EQ(alarms() & 0x00F3, 0u);
 }
 
-// The stopping behaviour stays as it was: a stop with no voltage cause zeroes the limit and still
-// raises bit 2 (or 3), so the DSP's bound drops to a hard 0, not the 1 A that HR26 = 0 alone
-// leaves. A real GivEnergy BMS would send the cause bit alone (0x0010, 0x0020, ... and 0x00C0 for
-// the cold pack). This is the test that flips with kVoltageBitsForEveryStop.
+// A stop with no voltage cause zeroes the limit and still raises bit 2 (or 3), so the DSP's bound
+// drops to a hard 0, not the 1 A that HR26 = 0 alone leaves. A real GivEnergy BMS would send the
+// cause bit alone (0x0010, 0x0020, ... and 0x00C0 for the cold pack).
 TEST_F(GivEnergyLvCauses, HardStopBitsAlsoGoOutForStopsWithoutAVoltageCause) {
   struct Case {
     bool DATALAYER_BMS_PROTECTION_TYPE::* cause;
