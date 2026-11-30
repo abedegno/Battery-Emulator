@@ -63,8 +63,9 @@ class GivEnergyLvInverter : public ::testing::Test {
     // A real pack voltage, so update_values() marks the module ready to reply. Tests that care
     // about the not-ready state override this back to 0 before constructing the inverter.
     datalayer.battery.status.voltage_dV = 520;
-    // A normal mid-charge cell voltage: DataLayer's cell_max_voltage_mV default of 3700 mV is at
-    // the very top of what the inverter accepts, which no pack shows in normal running.
+    // A normal mid-charge cell voltage: DataLayer's cell_max_voltage_mV default of 3700 mV is just
+    // outside what the inverter accepts (strictly between 2200 and 3700 mV), so the module clamps it
+    // to 3699 mV, and no pack shows it in normal running.
     // cell_min_voltage_mV also defaults to 3700 mV, which is above cell_max here and would leave
     // every test with an unrealistic inverted pack, so give it a matching normal value too.
     datalayer.aggregate.cell_max_voltage_mV = 3300;
@@ -1244,7 +1245,7 @@ TEST_F(GivEnergyLvGuard, CountsOnlyOnceTheBatteryHasReported) {
   datalayer.aggregate.max_charge_current_dA = 50;
   GivEnergyLvRs485Inverter inverter(port);
   datalayer.aggregate.current_dA = 80;
-  inverter.update_values();  // ready: the guard skips this one, nothing was advertised before it
+  inverter.update_values();  // not ready: no pack voltage yet
   run(inverter, port, 1);    // the condition starts here
   run(inverter, port, 120);
   EXPECT_EQ(inverter.guard(), Guard::Normal);
