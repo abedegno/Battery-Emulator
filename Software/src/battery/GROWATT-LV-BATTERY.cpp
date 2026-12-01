@@ -61,6 +61,7 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
         pack_count = rx_frame.data.u8[4];
       }
       have_312 = true;
+      last_312_millis = millis();
       break;
     }
 
@@ -78,6 +79,9 @@ void GrowattLvBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
     case 0x314:  // Remaining/full capacity (0.01Ah), delta-V, cycle count
       remaining_cAh = read_u16_be(rx_frame, 0);
       full_cAh = read_u16_be(rx_frame, 2);
+      if (rx_frame.DLC >= 8) {
+        datalayer.battery.status.cycle_count = read_u16_be(rx_frame, 6);
+      }
       have_314 = true;
       break;
 
@@ -206,6 +210,10 @@ void GrowattLvBattery::update_values() {
     datalayer.battery.status.remaining_capacity_Wh = ((uint32_t)remaining_cAh * (uint32_t)pack_v_cV) / 10000;
   }
 
+  // 0x314's full capacity is the full-charge capacity in Growatt's protocol. A Seplos BMS holds it at the
+  // pack's rating; on a pack that reports a learned full-charge capacity there, that is published as the rating.
+  datalayer.battery.info.rated_capacity_cAh = full_cAh;
+
   if (have_311) {
     uint16_t cvl = cvl_dV;
     if (cvl > MAX_PACK_VOLTAGE_DV) {
@@ -261,6 +269,30 @@ void GrowattLvBattery::update_values() {
   // charge_en/discharge_en together - a BMS legitimately enables only one
   // direction near the SOC extremes, which isn't a fault.
   datalayer.system.status.battery_allows_contactor_closing = have_311 && (prot1 == 0) && (prot2 == 0);
+
+  // The protection causes an inverter protocol may pass on (see bms_protection in datalayer.h).
+  // Protection bits report a cause directly. A warning counts as a cause only while a fresh 0x311
+  // refuses that direction. Causes expire when either frame goes stale.
+  const bool flags_stale = (millis() - last_312_millis) > LIMITS_STALE_MS;
+  auto& causes = datalayer.battery.status.bms_protection;
+  if (flags_stale || limits_stale) {
+    causes = DATALAYER_BMS_PROTECTION_TYPE();
+  } else {
+    // Refused: the pack's own 0x311 has the enable bit clear or a zero limit. Before the first
+    // 0x311 nothing is refused.
+    const bool charge_refused = have_311 && (!charge_en || ccl_dA == 0);
+    const bool discharge_refused = have_311 && (!discharge_en || dcl_dA == 0);
+    // A cause is on when its protection bit is set, or when its warning bit is set and the pack
+    // refuses that direction.
+    auto has_cause = [](uint8_t protections, uint8_t warnings, uint8_t bit, bool refused) {
+      return (protections & bit) != 0 || (refused && (warnings & bit) != 0);
+    };
+    causes.discharge_over_current = has_cause(prot1, warn1, DISCHARGE_OVER_CURRENT_BIT, discharge_refused);
+    causes.discharge_over_temperature = has_cause(prot2, warn2, DISCHARGE_OVER_TEMPERATURE_BIT, discharge_refused);
+    causes.charge_over_temperature = has_cause(prot2, warn2, CHARGE_OVER_TEMPERATURE_BIT, charge_refused);
+    causes.discharge_under_temperature = has_cause(prot2, warn2, DISCHARGE_UNDER_TEMPERATURE_BIT, discharge_refused);
+    causes.charge_under_temperature = has_cause(prot2, warn2, CHARGE_UNDER_TEMPERATURE_BIT, charge_refused);
+  }
 }
 
 void GrowattLvBattery::transmit_can(unsigned long currentMillis) {

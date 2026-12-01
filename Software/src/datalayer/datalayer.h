@@ -38,6 +38,9 @@ struct DATALAYER_BATTERY_INFO_TYPE {
   */
   uint32_t total_capacity_Wh = 30000;
   uint32_t reported_total_capacity_Wh = 30000;
+  /** The pack's rated capacity as its BMS reports it, in 0.01 Ah, unscaled.
+   * 0 when the battery module does not report one */
+  uint32_t rated_capacity_cAh = 0;
 
   /** uint16_t */
   /** The maximum intended packvoltage, in deciVolt. 4900 = 490.0 V */
@@ -75,6 +78,19 @@ struct CellBalancingStatus {
 
  private:
   uint8_t bits_[(MAX_AMOUNT_CELLS + 7) / 8] = {};
+};
+
+/** Protections the pack's own BMS reports as active, for inverter protocols that pass the cause
+ * of a stop on (GivEnergy LV's alarm word). Protection level: a module may count a warning only
+ * while the pack is also refusing that direction (the Growatt LV reader does). Not available for
+ * all battery types: a module that cannot decode them leaves them all false, which means "no cause
+ * known", not "no protection". The stop itself still reaches the inverter through the limits */
+struct DATALAYER_BMS_PROTECTION_TYPE {
+  bool charge_over_temperature = false;
+  bool charge_under_temperature = false;
+  bool discharge_over_temperature = false;
+  bool discharge_under_temperature = false;
+  bool discharge_over_current = false;
 };
 
 struct DATALAYER_BATTERY_STATUS_TYPE {
@@ -141,6 +157,8 @@ struct DATALAYER_BATTERY_STATUS_TYPE {
    * insulation_resistance_available has been set by the battery integration.
    */
   uint16_t insulation_resistance_kOhm = 0;
+  /** Charge cycles the pack's own BMS reports. 0 when the battery module does not report one */
+  uint16_t cycle_count = 0;
 
   /** int16_t */
   /** Maximum temperature currently measured in the pack, in d°C. 150 = 15.0 °C */
@@ -188,6 +206,10 @@ struct DATALAYER_BATTERY_STATUS_TYPE {
   bool bms_reports_full = false;
   /** The pack's own BMS reports it completely discharged. See bms_reports_full */
   bool bms_reports_empty = false;
+
+  /** Why the pack's own BMS has stopped charging or discharging, if it says. See
+   * DATALAYER_BMS_PROTECTION_TYPE */
+  DATALAYER_BMS_PROTECTION_TYPE bms_protection;
 
   /** All cell voltages currently measured in the pack, in mV.
    * Use with battery.info.number_of_cells to get valid data.
