@@ -313,20 +313,18 @@ TEST(GrowattLv0x314, AShort0x314GivesNoCycleCountButKeepsTheCapacities) {
   EXPECT_EQ(datalayer.battery.info.rated_capacity_cAh, 31400u);
 }
 
-// ---- Lowest temperature (0x322) ----
+// ---- Temperature extremes (0x322) ----
 //
-// 0x313 bytes 4-5 carry one temperature (0.1C), used as the highest. 0x322 bytes 2-3 carry the
-// pack's lowest temperature (0.1C, signed). The lowest is taken from 0x322 while it is fresh, and
-// falls back to the 0x313 temperature otherwise. 0x322 is used only when it has the layout a Seplos
-// BMS sends: at least four bytes, bytes 0-1 equal to the 0x313 temperature and bytes 2-3 no higher
-// than that.
+// 0x313 bytes 4-5 carry one temperature (0.1C): the highest cell in protocol V1.04, the average in
+// V1.08. 0x322 bytes 0-1 and 2-3 carry the highest and lowest cell temperatures (0.1C, signed).
+// Both come from 0x322 while it is fresh, and from the 0x313 temperature otherwise.
 
 static CAN_frame Frame313At7_6C() {
   return Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x4C, 0x1E, 0x64});  // 52.72V, 0A, 7.6C, 30%, 100%
 }
 
-static CAN_frame Frame322At6_7C() {
-  return Frame(0x322, {0x00, 0x4C, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E});  // lowest 6.7C
+static CAN_frame Frame322At8_1CAnd6_7C() {
+  return Frame(0x322, {0x00, 0x51, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E});  // highest 8.1C, lowest 6.7C
 }
 
 static CAN_frame Short(CAN_frame f, uint8_t dlc) {
@@ -334,30 +332,21 @@ static CAN_frame Short(CAN_frame f, uint8_t dlc) {
   return f;
 }
 
-TEST(GrowattLvLowestTemperature, TakenFromA0x322WithTheSeplosLayout) {
+TEST(GrowattLvTemperatureExtremes, TakenFrom0x322) {
   struct Case {
     const char* name;
-    CAN_frame f313;
     bool send_322;
     CAN_frame f322;
     int16_t min_dC, max_dC;
   };
   const Case cases[] = {
-      {"Seplos layout", Frame313At7_6C(), true, Frame322At6_7C(), 67, 76},
-      {"no 0x322", Frame313At7_6C(), false, {}, 76, 76},
-      {"shorter than four bytes", Frame313At7_6C(), true, Short(Frame322At6_7C(), 3), 76, 76},
-      // 7.7C, 6.7C
-      {"highest differs from 0x313", Frame313At7_6C(), true,
-       Frame(0x322, {0x00, 0x4D, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E}), 76, 76},
+      {"0x322 present", true, Frame322At8_1CAnd6_7C(), 67, 81},
+      {"no 0x322", false, {}, 76, 76},
+      {"shorter than four bytes", true, Short(Frame322At8_1CAnd6_7C(), 3), 76, 76},
       // 7.6C, 7.7C
-      {"lowest above its highest", Frame313At7_6C(), true,
-       Frame(0x322, {0x00, 0x4C, 0x00, 0x4D, 0x01, 0x01, 0x1E, 0x1E}), 76, 76},
-      // 0x313 0.0C; 0x322 0.0C, -5.0C
-      {"sub-zero lowest", Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x00, 0x1E, 0x64}), true,
-       Frame(0x322, {0x00, 0x00, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}), -50, 0},
-      // 0x313 -2.0C; 0x322 -2.0C, -5.0C. The layout check compares signed values on both sides.
-      {"sub-zero highest", Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0xFF, 0xEC, 0x1E, 0x64}), true,
-       Frame(0x322, {0xFF, 0xEC, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}), -50, -20},
+      {"lowest above its highest", true, Frame(0x322, {0x00, 0x4C, 0x00, 0x4D, 0x01, 0x01, 0x1E, 0x1E}), 76, 76},
+      // -2.0C, -5.0C
+      {"below zero", true, Frame(0x322, {0xFF, 0xEC, 0xFF, 0xCE, 0x01, 0x01, 0x1E, 0x1E}), -50, -20},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
@@ -365,7 +354,7 @@ TEST(GrowattLvLowestTemperature, TakenFromA0x322WithTheSeplosLayout) {
     set_millis64(0);
     GrowattLvBattery b;
     b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-    b.handle_incoming_can_frame(c.f313);
+    b.handle_incoming_can_frame(Frame313At7_6C());
     if (c.send_322) {
       b.handle_incoming_can_frame(c.f322);
     }
@@ -376,13 +365,13 @@ TEST(GrowattLvLowestTemperature, TakenFromA0x322WithTheSeplosLayout) {
 }
 
 // 0x322 stops at t = 0 while 0x311 and 0x313 keep coming once a second, then comes back.
-TEST(GrowattLvLowestTemperature, A0x322MoreThanFiveSecondsOldIsNotUsedUntilAFreshOneArrives) {
+TEST(GrowattLvTemperatureExtremes, A0x322MoreThanFiveSecondsOldIsNotUsedUntilAFreshOneArrives) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
   b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.handle_incoming_can_frame(Frame322At8_1CAnd6_7C());
   for (int s = 1; s <= 6; s++) {
     set_millis64((uint64_t)s * 1000ULL);
     b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
@@ -390,72 +379,44 @@ TEST(GrowattLvLowestTemperature, A0x322MoreThanFiveSecondsOldIsNotUsedUntilAFres
     b.update_values();
     if (s == 5) {
       EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67) << "0x322 is exactly 5 s old";
+      EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 81);
     }
   }
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
   EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
 
-  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.handle_incoming_can_frame(Frame322At8_1CAnd6_7C());
   b.update_values();
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 81);
   set_millis64(0);
 }
 
-// A fresh 0x322 that fits is not used while 0x311 is more than 5 s old.
-TEST(GrowattLvLowestTemperature, AFresh0x322IsNotUsedWhile0x311IsStale) {
+TEST(GrowattLvTemperatureExtremes, AFresh0x322IsNotUsedWhile0x311IsStale) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
   set_millis64(6000);
   b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame322At6_7C());
+  b.handle_incoming_can_frame(Frame322At8_1CAnd6_7C());
   b.update_values();
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
   set_millis64(0);
 }
 
-TEST(GrowattLvLowestTemperature, A0x322ThatFitsIsReplacedByOneThatDoesNot) {
+TEST(GrowattLvTemperatureExtremes, A0x322ThatIsRejectedReplacesAnEarlierGoodOne) {
   datalayer = DataLayer();
   set_millis64(0);
   GrowattLvBattery b;
   b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
   b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame322At6_7C());
-  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4D, 0x00, 0x43, 0x01, 0x01, 0x1E, 0x1E}));  // 7.7C, 6.7C
+  b.handle_incoming_can_frame(Frame322At8_1CAnd6_7C());
+  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4C, 0x00, 0x4D, 0x01, 0x01, 0x1E, 0x1E}));  // 7.6C, 7.7C
   b.update_values();
   EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 76);
-}
-
-// The check is made when 0x322 arrives, against the 0x313 of the same burst. A newer 0x313 that
-// lands before the next update (its temperature 0.1C higher) does not undo it.
-TEST(GrowattLvLowestTemperature, ANewer0x313BeforeTheUpdateKeepsTheLowest) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame322At6_7C());
-  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x4D, 0x1E, 0x64}));  // 7.7C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 67);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 77);
-}
-
-// A newer 0x313 below the kept lowest, before its own 0x322 arrives, lowers the lowest with it.
-TEST(GrowattLvLowestTemperature, TheLowestIsNeverAboveTheHighest) {
-  datalayer = DataLayer();
-  set_millis64(0);
-  GrowattLvBattery b;
-  b.handle_incoming_can_frame(Frame311(1570, 1570, true, true));
-  b.handle_incoming_can_frame(Frame313At7_6C());
-  b.handle_incoming_can_frame(Frame(0x322, {0x00, 0x4C, 0x00, 0x4B, 0x01, 0x01, 0x1E, 0x1E}));  // 7.6C, 7.5C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 75);
-  b.handle_incoming_can_frame(Frame(0x313, {0x14, 0x98, 0x00, 0x00, 0x00, 0x46, 0x1E, 0x64}));  // 7.0C
-  b.update_values();
-  EXPECT_EQ(datalayer.battery.status.temperature_min_dC, 70);
-  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 70);
+  EXPECT_EQ(datalayer.battery.status.temperature_max_dC, 76);
 }
 
 // ---- Protection causes (0x312) ----
