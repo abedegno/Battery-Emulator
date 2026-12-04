@@ -11,7 +11,7 @@ class SolaxInverter : public CanInverterProtocol {
   void update_values();
   void transmit_can(unsigned long currentMillis);
   void map_can_frame_to_variable(CAN_frame rx_frame);
-  static constexpr const char* Name = "SolaX Triple Power LFP over CAN bus";
+  static constexpr const char* Name = "SolaX Triple Power LFP over CAN";
 
  private:
   static const uint8_t DEFAULT_NUMBER_OF_MODULES = 0;
@@ -24,9 +24,18 @@ class SolaxInverter : public CanInverterProtocol {
   static const int UPDATING_FW = 4;
   static const int INVALID = 255;
 
+  //Tracks the DC bus so a battery-initiated open is told apart from the bus not having come up yet
+  static const uint8_t BUS_WAIT_LIVE = 0;
+  static const uint8_t BUS_LIVE = 1;
+  static const uint8_t BUS_DROPPED = 2;
+
+  //Announced while handshaking if the battery reports 0A
+  static const uint16_t ANNOUNCE_DISCHARGE_dA = 50;
+
   int16_t temperature_average = 0;
   uint8_t STATE = BATTERY_ANNOUNCE;
   uint8_t PREV_STATE = INVALID;
+  uint8_t bus_watch = BUS_WAIT_LIVE;
   unsigned long LastFrameTime = 0;
   uint8_t number_of_batteries = 1;
 
@@ -37,6 +46,21 @@ class SolaxInverter : public CanInverterProtocol {
   // AlwaysClosed = bypass state machine, keep contactors always closed
   // LockAfterFirstClose = run state machine, wait for first close request, then lock
   inverter_contactor_mode_enum configured_contactor_mode = inverter_contactor_mode_enum::NoWorkaround;
+
+  // Alternate SolaX protocol (BMS 0x18xxF3F4 <-> inverter 0x1810F4F3 / 0x1812F4F3), used e.g. by the
+  // X3-Hybrid G4 for HS51-type batteries. Selected automatically when the inverter polls with 0x1810F4F3.
+  static const uint32_t ALT_INVERTER_POLL_ID = 0x1810F4F3;
+  static const uint8_t ALT_DEFAULT_BATTERY_TYPE = 0x91;  // HS51
+  static const uint8_t ALT_REQUEST_CLOSE = 1;            // 0x1810F4F3 byte 0 low nibble
+  static const uint8_t ALT_REQUEST_OPEN = 2;
+  static const uint8_t ALT_BMS_STATE_OPEN = 0;  // 0x1824F3F4 byte 0
+  static const uint8_t ALT_BMS_STATE_CLOSED = 3;
+  bool alt_protocol = false;
+  bool alt_first_close_seen = false;
+  uint8_t alt_battery_type = ALT_DEFAULT_BATTERY_TYPE;
+  void map_can_frame_alt(const CAN_frame& rx_frame);
+  void transmit_frames_alt();
+  void transmit_frame(uint32_t id, const uint8_t data[8]);
 
   //CAN message translations from this amazing repository: https://github.com/rand12345/solax_can_bus
 

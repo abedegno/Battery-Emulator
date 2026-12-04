@@ -29,8 +29,17 @@ bool battery_supports_triple(BatteryType type);
 // hides the row instead of offering an edit that does not stick.
 bool battery_detects_capacity(BatteryType type);
 
+// Returns true if the integration uses the "Battery chemistry" setting: either its
+// voltage limits switch between LFP and other chemistries, or it cannot know the
+// chemistry of the pack behind it (custom BMSes, CHAdeMO/CCS vehicles, the fake
+// battery), where the setting is what tells the inverter an LFP pack is LFP. Every
+// other integration has a fixed chemistry, so the web UI hides the selector and
+// setup_battery() leaves the stored value unused.
+bool battery_supports_chemistry_selection(BatteryType type);
+
 bool byd_cell_balance_times_available(uint8_t index);
 bool request_byd_cell_balance_times(uint8_t index);
+bool set_byd_cell_balance_automation(uint8_t index, bool enabled);
 String byd_cell_balance_times_json(uint8_t index);
 
 extern uint16_t user_selected_max_pack_voltage_dV;
@@ -40,9 +49,15 @@ extern uint16_t user_selected_min_cell_voltage_mV;
 extern bool user_selected_use_estimated_SOC;
 extern bool user_selected_use_estimated_charge_limits;
 extern bool user_selected_LEAF_interlock_mandatory;
-extern uint8_t user_selected_LEAF_chg_sta_rq;
+extern uint8_t user_selected_LEAF_chg_sta_rq[3];
 extern bool user_selected_LEAF_auto_current_offset;
 extern bool user_selected_tesla_digital_HVIL;
+extern bool user_selected_volvo_inspection_mode;
+#ifndef SMALL_FLASH_DEVICE
+extern uint8_t user_selected_bmw_i3_soc_havrla;            // 0=disable, 1=auto, 2=enable
+extern uint8_t user_selected_bmw_i3_charge_ramp_shift_mV;  // moves the cell voltage charge ramp up (mV)
+extern uint16_t user_selected_bmw_i3_end_charge_power_W;   // charge power at the end of the cell voltage ramp
+#endif                                                     // SMALL_FLASH_DEVICE
 extern uint16_t user_selected_tesla_GTW_country;
 extern bool user_selected_tesla_GTW_rightHandDrive;
 extern uint16_t user_selected_tesla_GTW_mapRegion;

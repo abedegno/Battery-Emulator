@@ -58,6 +58,8 @@ String BmwI3HtmlRenderer::get_status_html() {
                                      "",
                                      ""};
   content += "<h4>Contactor status: " + String(safeArrayAccess(DCSWText, 16, batt.ST_DCSW())) + "</h4>";
+  content += "<h4>Contactor watchdog: " + String(batt.get_contactor_watchdog_string()) +
+             " (attempts: " + String(batt.contactor_recovery_attempt_count()) + ")</h4>";
   static const char* contText[16] = {"Contactors OK",
                                      "One contactor welded!",
                                      "Two contactors welded!",
@@ -112,6 +114,10 @@ String BmwI3HtmlRenderer::get_status_html() {
   content +=
       "<h4>Balancing status: " + String(safeArrayAccess(balancingText, 16, batt.ST_balancing_status())) + "</h4>";
   content += "<h4>Charge abort request: " + String(batt.get_abort_charging_string()) + "</h4>";
+#ifndef SMALL_FLASH_DEVICE
+  content += "<h4>Internal resistance: " + String(batt.pack_resistance_mOhm()) + " m\u03a9</h4>";
+  content += "<h4>SOC Havrla: " + String(batt.SOC_havrla() / 100.0f, 1) + " %</h4>";
+#endif  // SMALL_FLASH_DEVICE
 
   return content;
 }

@@ -22,7 +22,9 @@
 #include "CMP-SMART-CAR-BATTERY.h"
 #include "DALY-BMS.h"
 #include "ECMP-BATTERY.h"
+#include "ECMP-V2-BATTERY.h"
 #include "ENNOID-BMS.h"
+#include "FISKER-OCEAN-BATTERY.h"
 #include "FORD-MACH-E-BATTERY.h"
 #include "FOXESS-BATTERY.h"
 #include "GEELY-GEOMETRY-C-BATTERY.h"
@@ -129,6 +131,8 @@ const char* name_for_battery_type(BatteryType type) {
       return CmpSmartCarBattery::Name;
     case BatteryType::EnnoidBMS:
       return EnnoidBms::Name;
+    case BatteryType::FiskerOcean:
+      return FiskerOceanBattery::Name;
     case BatteryType::FordMachE:
       return FordMachEBattery::Name;
     case BatteryType::Foxess:
@@ -168,6 +172,8 @@ const char* name_for_battery_type(BatteryType type) {
 #ifndef SMALL_FLASH_DEVICE
     case BatteryType::Mg5:
       return Mg5Battery::Name;
+    case BatteryType::StellantisEcmpV2:
+      return EcmpV2Battery::Name;
 #endif
     case BatteryType::MgGen1:
       return MgGen1Battery::Name;
@@ -254,6 +260,15 @@ bool request_byd_cell_balance_times(uint8_t index) {
   return target && target->request_cell_balance_times();
 }
 
+bool set_byd_cell_balance_automation(uint8_t index, bool enabled) {
+  BydAttoBattery* target = byd_battery_at(index);
+  if (!target) {
+    return false;
+  }
+  target->set_cell_balance_automation(enabled);
+  return true;
+}
+
 String byd_cell_balance_times_json(uint8_t index) {
   BydAttoBattery* target = byd_battery_at(index);
   return target ? target->cell_balance_times_json() : String();
@@ -289,6 +304,8 @@ Battery* create_battery(BatteryType type) {
       return new CmpSmartCarBattery();
     case BatteryType::EnnoidBMS:
       return new EnnoidBms();
+    case BatteryType::FiskerOcean:
+      return new FiskerOceanBattery();
     case BatteryType::FordMachE:
       return new FordMachEBattery();
     case BatteryType::Foxess:
@@ -328,6 +345,8 @@ Battery* create_battery(BatteryType type) {
 #ifndef SMALL_FLASH_DEVICE
     case BatteryType::Mg5:
       return new Mg5Battery();
+    case BatteryType::StellantisEcmpV2:
+      return new EcmpV2Battery();
 #endif
     case BatteryType::MgGen1:
       return new MgGen1Battery();
@@ -395,9 +414,11 @@ bool battery_supports_double(BatteryType type) {
     case BatteryType::BydAtto3:
     case BatteryType::NissanLeaf:
     case BatteryType::BmwI3:
+    case BatteryType::BmwIX:
     case BatteryType::CmfaEv:
     case BatteryType::CmpSmartCar:
     case BatteryType::StellantisEcmp:
+    case BatteryType::StellantisEcmpV2:
     case BatteryType::Kia64FD:
     case BatteryType::KiaHyundai64:
     case BatteryType::MgGen1:
@@ -440,11 +461,15 @@ bool battery_detects_capacity(BatteryType type) {
     case BatteryType::BmwIX:
     case BatteryType::BmwPhev:
     case BatteryType::BoltAmpera:
+    case BatteryType::BydAtto3:
     case BatteryType::BYDBatteryBoxPremium:
     case BatteryType::Chademo:
     case BatteryType::ChargebyteCCSBattery:
     case BatteryType::CmfaEv:
     case BatteryType::CmpSmartCar:
+#ifndef SMALL_FLASH_DEVICE
+    case BatteryType::StellantisEcmpV2:
+#endif
     case BatteryType::FordMachE:
     case BatteryType::GeelyGeometryC:
     case BatteryType::GeelySea:
@@ -478,16 +503,50 @@ bool battery_detects_capacity(BatteryType type) {
   }
 }
 
+// The integrations that use the "Battery chemistry" setting. Keep in sync with the
+// drivers: list one whose limits depend on info.chemistry, or whose pack may be LFP
+// or not while its driver never sets info.chemistry. A driver for a pack that is
+// always LFP declares that in setup() instead of being listed here.
+bool battery_supports_chemistry_selection(BatteryType type) {
+  switch (type) {
+    // Voltage limits switch between LFP and other chemistries
+    case BatteryType::GeelySea:
+    case BatteryType::MgGen1:
+    case BatteryType::TeslaModel3Y:
+    // The chemistry of the pack behind it is unknown to the integration
+    case BatteryType::CellPowerBms:
+    case BatteryType::Chademo:
+    case BatteryType::ChargebyteCCSBattery:
+    case BatteryType::DalyBms:
+    case BatteryType::EnnoidBMS:
+    case BatteryType::GrowattHvArk:
+    case BatteryType::OrionBms:
+    case BatteryType::Pylon:
+    case BatteryType::RjxzsBms:
+    case BatteryType::SimpBms:
+    case BatteryType::TestFake:
+    case BatteryType::ThunderstruckBMS:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void setup_battery() {
   if (battery) {
     // Let's not create the battery again.
     return;
   }
 
-  // Set the chemistry to the user selected value, the battery can override.
-  datalayer.battery.info.chemistry = user_selected_battery_chemistry;
-  datalayer.battery2.info.chemistry = user_selected_battery_chemistry;
-  datalayer.battery3.info.chemistry = user_selected_battery_chemistry;
+  // Set the chemistry to the user selected value where the integration uses it, the
+  // battery can override. Elsewhere the selector is hidden: a value stored for another
+  // integration stays out, and the non-LFP default holds unless the driver declares
+  // the chemistry itself.
+  if (battery_supports_chemistry_selection(user_selected_battery_type)) {
+    datalayer.battery.info.chemistry = user_selected_battery_chemistry;
+    datalayer.battery2.info.chemistry = user_selected_battery_chemistry;
+    datalayer.battery3.info.chemistry = user_selected_battery_chemistry;
+  }
 
   battery = create_battery(user_selected_battery_type);
 
@@ -514,6 +573,9 @@ void setup_battery() {
           battery2 = new BmwI3Battery(&datalayer.battery2, &datalayer.system.status.battery2_allowed_contactor_closing,
                                       can_config.battery_double, esp32hal->WUP_PIN2());
           break;
+        case BatteryType::BmwIX:
+          battery2 = new BmwIXBattery(&datalayer.battery2, can_config.battery_double);
+          break;
         case BatteryType::CmfaEv:
           battery2 = new CmfaEvBattery(&datalayer.battery2, can_config.battery_double);
           break;
@@ -523,10 +585,15 @@ void setup_battery() {
         case BatteryType::StellantisEcmp:
           battery2 = new EcmpBattery(&datalayer.battery2, can_config.battery_double);
           break;
+#ifndef SMALL_FLASH_DEVICE
+        case BatteryType::StellantisEcmpV2:
+          battery2 = new EcmpV2Battery(&datalayer.battery2, can_config.battery_double);
+          break;
+#endif
         // Double only: needs a CAN-FD bus of its own, and only two exist.
         // See the comment on battery_supports_triple() above.
         case BatteryType::Kia64FD:
-          battery2 = new Kia64FDBattery(&datalayer.battery2, &datalayer_extended.Kia64FD_2, can_config.battery_double);
+          battery2 = new Kia64FDBattery(&datalayer.battery2, can_config.battery_double);
           break;
         case BatteryType::KiaHyundai64:
           battery2 =
@@ -551,8 +618,7 @@ void setup_battery() {
           battery2 = new RenaultZoeGen1Battery(&datalayer.battery2, can_config.battery_double);
           break;
         case BatteryType::RenaultZoe2:
-          battery2 =
-              new RenaultZoeGen2Battery(&datalayer.battery2, &datalayer_extended.zoePH2_2, can_config.battery_double);
+          battery2 = new RenaultZoeGen2Battery(&datalayer.battery2, can_config.battery_double);
           break;
         case BatteryType::TestFake:
           battery2 = new TestFakeBattery(&datalayer.battery2, can_config.battery_double);
@@ -616,10 +682,17 @@ void setup_battery() {
 
 /* User-selected Nissan LEAF settings */
 bool user_selected_LEAF_interlock_mandatory = false;
-uint8_t user_selected_LEAF_chg_sta_rq = 0;
+uint8_t user_selected_LEAF_chg_sta_rq[3] = {0, 0, 0};
 bool user_selected_LEAF_auto_current_offset = true;
 /* User-selected Tesla settings */
 bool user_selected_tesla_digital_HVIL = false;
+/* User-selected Volvo SPA settings: inspection mode never closes the contactors and keeps the stored DTCs */
+bool user_selected_volvo_inspection_mode = false;
+#ifndef SMALL_FLASH_DEVICE
+uint8_t user_selected_bmw_i3_soc_havrla = 0;             // 0=disable, 1=auto, 2=enable
+uint8_t user_selected_bmw_i3_charge_ramp_shift_mV = 0;   // moves the cell voltage charge ramp up (mV)
+uint16_t user_selected_bmw_i3_end_charge_power_W = 400;  // charge power at the end of the cell voltage ramp
+#endif                                                   // SMALL_FLASH_DEVICE
 uint16_t user_selected_tesla_GTW_country = 17477;
 bool user_selected_tesla_GTW_rightHandDrive = true;
 uint16_t user_selected_tesla_GTW_mapRegion = 2;

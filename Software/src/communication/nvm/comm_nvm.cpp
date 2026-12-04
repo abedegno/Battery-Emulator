@@ -2,8 +2,11 @@
 #include <esp_phy_init.h>  // esp_phy_erase_cal_data_in_nvs()
 #include "../../battery/BATTERIES.h"
 #include "../../battery/Battery.h"
+#ifndef SMALL_FLASH_DEVICE  // Chargers are left out of the small flash devices
 #include "../../charger/CanCharger.h"
+#endif  // SMALL_FLASH_DEVICE
 #include "../../communication/can/comm_can.h"
+#include "../../datalayer/battery_aggregate.h"
 #include "../../datalayer/datalayer_extended.h"
 #include "../../devboard/mqtt/mqtt.h"
 #include "../../devboard/network/hostname.h"
@@ -76,14 +79,27 @@ void init_stored_settings() {
     datalayer.battery2.info.total_capacity_Wh = temp;
     datalayer.battery3.info.total_capacity_Wh = temp;
   }
-  temp = settings.getUInt("MAXPERCENTAGE", false);
-  if (temp != 0) {
-    datalayer.battery_settings.max_percentage = temp * 10;  // Multiply by 10 for backwards compatibility
+  /* The saved SOC window, held to the same limits as an edit on the settings page: an end that is
+     missing or outside them keeps its default, and so does a minimum that is not below the
+     maximum. Saved in 0.1 % steps for backwards compatibility, hence the * 10. */
+  const uint32_t saved_max = settings.getUInt("MAXPERCENTAGE", 0);
+  if (saved_max >= (uint32_t)(SOC_MAX_PERCENTAGE_LOWEST / 10) &&
+      saved_max <= (uint32_t)(SOC_MAX_PERCENTAGE_HIGHEST / 10)) {
+    datalayer.battery_settings.max_percentage = (uint16_t)(saved_max * 10);
   }
-  int32_t temp2 = settings.getInt("MINPERCENTAGE", false);
-  if (temp2 <= 500 && temp2 >= -100) {
-    datalayer.battery_settings.min_percentage = temp2 * 10;  // Multiply by 10 for backwards compatibility
+  int32_t saved_min = settings.getInt("MINPERCENTAGE", INT32_MIN);
+  if (saved_min == INT32_MIN && settings.settingExists("MINPERCENTAGE")) {
+    /* Saved unsigned until negative minimums came in (October 2025). getInt() cannot read such an
+       entry, so an install that has not changed its minimum since got 0 % at every boot */
+    saved_min = (int32_t)settings.getUInt("MINPERCENTAGE", 0);
   }
+  if (saved_min >= SOC_MIN_PERCENTAGE_LOWEST / 10 && saved_min <= SOC_MIN_PERCENTAGE_HIGHEST / 10 &&
+      soc_window_valid(saved_min * 10, datalayer.battery_settings.max_percentage)) {
+    datalayer.battery_settings.min_percentage = (int16_t)(saved_min * 10);
+  }
+  // The window in use starts out as the saved one. MQTT SET_SCALESOC moves only the one in use
+  datalayer.battery_settings.user_set_max_percentage = datalayer.battery_settings.max_percentage;
+  datalayer.battery_settings.user_set_min_percentage = datalayer.battery_settings.min_percentage;
   datalayer.battery_settings.max_user_set_charge_dA =
       settings.getUInt("MAXCHARGEAMP", datalayer.battery_settings.max_user_set_charge_dA);
   datalayer.battery_settings.max_user_set_discharge_dA =
@@ -111,7 +127,9 @@ void init_stored_settings() {
   user_selected_battery_chemistry =
       (battery_chemistry_enum)settings.getUInt("BATTCHEM", (int)battery_chemistry_enum::NCA);
   user_selected_inverter_protocol = (InverterProtocolType)settings.getUInt("INVTYPE", (int)InverterProtocolType::None);
+#ifndef SMALL_FLASH_DEVICE
   user_selected_charger_type = (ChargerType)settings.getUInt("CHGTYPE", (int)ChargerType::None);
+#endif  // SMALL_FLASH_DEVICE
   user_selected_shunt_type = (ShuntType)settings.getUInt("SHUNTTYPE", (int)ShuntType::None);
 #ifdef SMALL_FLASH_DEVICE
   // A shunt type left out of this build (the CHAdeMO CT clamp) reads as none
@@ -143,13 +161,17 @@ void init_stored_settings() {
   user_selected_inverter_offgrid = settings.getBool("INVOFFGRID", false);
   user_selected_inverter_long_CAN_timeout = settings.getBool("SLOWCANINV", false);
   user_selected_LEAF_interlock_mandatory = settings.getBool("INTERLOCKREQ", false);
-  // Stored as the two CHG_STA_RQ bits themselves. 11b is the charge stop request and is not
-  // offered, so anything outside 00b/01b/10b falls back to the default of no request.
-  user_selected_LEAF_chg_sta_rq = settings.getUInt("CHGSTARQ", 0);
-  if (user_selected_LEAF_chg_sta_rq > 2) {
-    user_selected_LEAF_chg_sta_rq = 0;
+  // Balancing strategy of each LEAF pack, stored as the two CHG_STA_RQ bits themselves. 11b is the
+  // charge stop request and is not offered, so anything outside 00b/01b/10b falls back to the
+  // default of no request. Packs 2 and 3 used to be sent pack 1's, so until a strategy of their
+  // own is saved they keep following it.
+  const char* const chg_sta_rq_keys[3] = {"CHGSTARQ", "CHGSTARQ2", "CHGSTARQ3"};
+  for (uint8_t pack = 0; pack < 3; pack++) {
+    const uint32_t request = settings.getUInt(chg_sta_rq_keys[pack], pack == 0 ? 0 : user_selected_LEAF_chg_sta_rq[0]);
+    user_selected_LEAF_chg_sta_rq[pack] = request > 2 ? 0 : request;
   }
   user_selected_LEAF_auto_current_offset = settings.getBool("LEAFAUTOOFS", true);
+  user_selected_volvo_inspection_mode = settings.getBool("VOLVOINSPECT", false);
   user_selected_daly_power_per_percent = settings.getUInt("DALYPWRPCT", 50);
   user_selected_daly_power_per_dV = settings.getUInt("DALYPWRDV", 50);
   user_selected_daly_power_per_dV_start = settings.getUInt("DALYDVSTART", 20);
@@ -158,6 +180,22 @@ void init_stored_settings() {
   user_selected_use_estimated_SOC = settings.getBool("SOCESTIMATED", false);
   user_selected_use_estimated_charge_limits = settings.getBool("CHGESTIMATED", false);
   user_selected_tesla_digital_HVIL = settings.getBool("DIGITALHVIL", false);
+#ifndef SMALL_FLASH_DEVICE
+  user_selected_bmw_i3_soc_havrla = settings.getUInt("BMWI3SOCHAVR", user_selected_bmw_i3_soc_havrla);
+  if (user_selected_bmw_i3_soc_havrla > 2) {
+    user_selected_bmw_i3_soc_havrla = 0;
+  }
+  uint32_t bmw_i3_end_charge_power_W = settings.getUInt("BMWI3ENDCHGW", 400);
+  if (bmw_i3_end_charge_power_W < 100 || bmw_i3_end_charge_power_W > 5000) {
+    bmw_i3_end_charge_power_W = 400;
+  }
+  user_selected_bmw_i3_end_charge_power_W = (uint16_t)bmw_i3_end_charge_power_W;
+  uint32_t bmw_i3_charge_ramp_shift_mV = settings.getUInt("BMWI3RAMPMV", 0);
+  if (bmw_i3_charge_ramp_shift_mV > 10) {
+    bmw_i3_charge_ramp_shift_mV = 0;
+  }
+  user_selected_bmw_i3_charge_ramp_shift_mV = (uint8_t)bmw_i3_charge_ramp_shift_mV;
+#endif  // SMALL_FLASH_DEVICE
   user_selected_tesla_GTW_country = settings.getUInt("GTWCOUNTRY", user_selected_tesla_GTW_country);
   user_selected_tesla_GTW_rightHandDrive = settings.getBool("GTWRHD", user_selected_tesla_GTW_rightHandDrive);
   user_selected_tesla_GTW_mapRegion = settings.getUInt("GTWMAPREG", user_selected_tesla_GTW_mapRegion);
@@ -165,6 +203,9 @@ void init_stored_settings() {
   user_selected_tesla_GTW_packEnergy = settings.getUInt("GTWPACK", user_selected_tesla_GTW_packEnergy);
   user_selected_primo_gen24 = settings.getBool("PRIMOGEN24", false);
   user_selected_accept_inverter_reboot = settings.getBool("INVACCREB", false);
+#ifndef SMALL_FLASH_DEVICE
+  user_selected_givenergy_lv_serial = settings.getString("GIVSERIAL").c_str();
+#endif  // SMALL_FLASH_DEVICE
   // Watchdog period the inverter last told us about, or the default if it never has
   inverter_modbus_watchdog_timeout_s = settings.getUInt("INVWDTMO", MODBUS_INV_WATCHDOG_DEFAULT_S);
 
@@ -194,12 +235,15 @@ void init_stored_settings() {
   can_config.battery_double = readIf("BATT2COMM");
   can_config.battery_triple = readIf("BATT3COMM");
   can_config.inverter = readIf("INVCOMM");
+#ifndef SMALL_FLASH_DEVICE
   can_config.charger = readIf("CHGCOMM");
+#endif  // SMALL_FLASH_DEVICE
   can_config.shunt = readIf("SHUNTCOMM");
 
   equipment_stop_behavior = (STOP_BUTTON_BEHAVIOR)settings.getUInt("EQSTOP", (int)STOP_BUTTON_BEHAVIOR::NOT_CONNECTED);
   user_selected_second_battery = settings.getBool("DBLBTR", false);
   user_selected_triple_battery = settings.getBool("TRIBTR", false);
+  datalayer.battery_settings.parallel_headroom_tracking = settings.getBool("PARHEADROOM", false);
   contactor_control_enabled = settings.getBool("CNTCTRL", false);
   inverter_low_pass_filter = settings.getBool("LOWPASSFILTER", false);
   charge_taper_soc = settings.getBool("CHGTAPERSOC", false);
@@ -229,9 +273,11 @@ void init_stored_settings() {
 #ifdef HW_LILYGO2CAN
   user_selected_gpioopt1 = (GPIOOPT1)settings.getUInt("GPIOOPT1", 0);
 #endif
+#ifdef HW_LILYGO
   user_selected_gpioopt2 = (GPIOOPT2)settings.getUInt("GPIOOPT2", 0);
   user_selected_gpioopt3 = (GPIOOPT3)settings.getUInt("GPIOOPT3", 0);
   user_selected_gpioopt4 = (GPIOOPT4)settings.getUInt("GPIOOPT4", 0);
+#endif
 #ifdef HW_STARK
   user_selected_gpioopt5 = (GPIOOPT5)settings.getUInt("GPIOOPT5", 0);
 #endif
@@ -278,7 +324,8 @@ void init_stored_settings() {
   espnow_enabled = settings.getBool("ESPNOWENABLED", false);
   espnow_peer_macs = settings.getString("ESPNOWMACS").c_str();
   mqtt_enabled = settings.getBool("MQTTENABLED", false);
-  mqtt_timeout_ms = settings.getUInt("MQTTTIMEOUT", 2000);
+  // Capped, so a value saved before the range was narrowed is taken into use within it.
+  mqtt_timeout_ms = mqtt_clamp_timeout_ms(settings.getUInt("MQTTTIMEOUT", 2000));
   mqtt_publish_interval_ms = settings.getUInt("MQTTPUBLISHMS", 5000);
   ha_autodiscovery_enabled = settings.getBool("HADISC", false);
   // Publish after a firmware update when asked to: the configs carry sw_version and can
@@ -346,6 +393,9 @@ void init_stored_settings() {
   datalayer_extended.bydAtto3.native_termination_enabled = settings.getBool("BYDNATTERM", true);
   datalayer_extended.bydAtto3.balancing_enabled = settings.getBool("BYDBALEN", false);
   datalayer_extended.bydAtto3.balancing_hold_minutes = constrain(settings.getUInt("BYDBALMIN", 30), 1u, 1440u);
+  datalayer_extended.bydAtto3.balance_timer_auto_read = settings.getBool("BYDBALAUTO", false);
+  datalayer_extended.bydAtto3_2.balance_timer_auto_read = settings.getBool("BYDBALAUTO2", false);
+  datalayer_extended.bydAtto3.full_charge_every_days = settings.getUInt("BYDFCDAYS", 0);
 }
 
 void clear_wifi_sta_settings() {
@@ -400,8 +450,10 @@ void store_settings() {
 
   settings.saveUInt("BATTERY_WH_MAX", datalayer.battery.info.total_capacity_Wh);
   settings.saveBool("USE_SCALED_SOC", datalayer.battery_settings.soc_scaling_active);
-  settings.saveUInt("MAXPERCENTAGE", datalayer.battery_settings.max_percentage / 10);
-  settings.saveInt("MINPERCENTAGE", datalayer.battery_settings.min_percentage / 10);
+  // The saved window, not the one in use: that may hold an MQTT SET_SCALESOC value, which must
+  // not outlive a reboot just because some other setting was saved meanwhile
+  settings.saveUInt("MAXPERCENTAGE", datalayer.battery_settings.user_set_max_percentage / 10);
+  settings.saveInt("MINPERCENTAGE", datalayer.battery_settings.user_set_min_percentage / 10);
   settings.saveUInt("MAXCHARGEAMP", datalayer.battery_settings.max_user_set_charge_dA);
   settings.saveUInt("MAXDISCHARGEAMP", datalayer.battery_settings.max_user_set_discharge_dA);
   settings.saveBool("USEVOLTLIMITS", datalayer.battery_settings.user_set_voltage_limits_active);
@@ -416,4 +468,7 @@ void store_settings() {
   settings.saveBool("BYDNATTERM", datalayer_extended.bydAtto3.native_termination_enabled);
   settings.saveBool("BYDBALEN", datalayer_extended.bydAtto3.balancing_enabled);
   settings.saveUInt("BYDBALMIN", datalayer_extended.bydAtto3.balancing_hold_minutes);
+  settings.saveBool("BYDBALAUTO", datalayer_extended.bydAtto3.balance_timer_auto_read);
+  settings.saveBool("BYDBALAUTO2", datalayer_extended.bydAtto3_2.balance_timer_auto_read);
+  settings.saveUInt("BYDFCDAYS", datalayer_extended.bydAtto3.full_charge_every_days);
 }
