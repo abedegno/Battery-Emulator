@@ -9,6 +9,8 @@ namespace {
 constexpr uint32_t MINUTE_MS = 60UL * 1000UL, HOUR_MS = 60UL * MINUTE_MS;
 // After a timeout nothing starts a new top-up for this long.
 constexpr uint32_t RETRY_WAIT_MS = 24UL * HOUR_MS;
+// After a top-up the charge voltage comes down by 0.1 V at most this often.
+constexpr uint32_t STEP_DOWN_INTERVAL_MS = MINUTE_MS;
 // From this firmware the battery's pack over-voltage alarm sits higher, so the cap does too.
 constexpr uint16_t HIGHER_CAP_FIRMWARE = 3022;
 // Provisional: plan 3 sets these.
@@ -111,12 +113,14 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
       state_ = TopUpState::Idle;
       reason_ = TopUpReason::None;
       set_event(EVENT_TOPUP_END, 0, battery);
+      last_step_ms_ = now;  // the first step down comes a minute after the end
     } else if (state_ == TopUpState::Charging && now - topup_start_ms_ >= limit_ms) {
       set_event(EVENT_TOPUP_TIMEOUT, static_cast<int16_t>(reason_), battery);
       state_ = TopUpState::Idle;
       reason_ = TopUpReason::None;
       retry_wait_ = true;
       retry_start_ms_ = now;
+      last_step_ms_ = now;
       // A request still set is tried again once the wait is over.
       request_pending_ = request;
     }
@@ -137,15 +141,15 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
 
   if (state_ != TopUpState::Idle) {
     voltage_dV_ = min16(s.topup_dV, topup_cap_dV(hr13));
-  } else {
-    // Steps down toward the daily voltage, never below the pack, so the safety layer does not see
-    // the pack above the voltage it is sent. It never goes up here.
-    const uint32_t above_pack = static_cast<uint32_t>(pack_dV) + 1;
-    uint32_t v = voltage_dV_ < above_pack ? voltage_dV_ : above_pack;
-    if (v < s.daily_dV) {
-      v = s.daily_dV;
-    }
-    voltage_dV_ = static_cast<uint16_t>(v);
+    last_step_ms_ = now;
+  } else if (voltage_dV_ <= s.daily_dV) {
+    voltage_dV_ = s.daily_dV;
+  } else if (now - last_step_ms_ >= STEP_DOWN_INTERVAL_MS && voltage_dV_ - 1U >= pack_dV + 1U) {
+    // Steps down toward the daily voltage by 0.1 V at most once a minute, and only while the pack
+    // is below the lower voltage, so the safety layer does not see the pack above the voltage it is
+    // sent. A short dip under load does not pull it down, so the pack's rebound stays below it.
+    voltage_dV_--;
+    last_step_ms_ = now;
   }
   return voltage_dV_;
 }

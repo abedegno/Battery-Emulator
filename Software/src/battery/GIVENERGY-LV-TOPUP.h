@@ -51,9 +51,13 @@ class TopUp {
   // the charge voltage to send, in dV.
   //
   // During a top-up that is min(topup_dV, topup_cap_dV(hr13)). Outside one it steps down to
-  // daily_dV without ever going below the pack: each tick returns
-  // max(daily_dV, min(previous, pack_dV + 1)). So after a top-up it follows the pack down as the
-  // pack settles, and it never goes up except when a top-up starts (or daily_dV itself is raised).
+  // daily_dV by 1 dV at most once a minute, and only to a voltage at or above pack_dV + 1 at the
+  // moment of the step. So after a top-up it follows the pack down as the pack settles, a short
+  // dip does not drag it down, and it never goes up except when a top-up starts (or daily_dV
+  // itself is raised, when it returns daily_dV at once).
+  //
+  // The battery class calls it only once the battery has answered, so no hours are counted and no
+  // top-up starts without battery data.
   uint16_t tick(unsigned long now_ms, bool full, bool request, uint16_t hr13, uint16_t pack_dV, const TopUpSettings& s,
                 uint8_t battery = 1);
 
@@ -79,6 +83,7 @@ class TopUp {
   bool retry_wait_ = false;        // after a timeout, nothing starts until retry_start_ms_ + 24 h
   uint32_t retry_start_ms_ = 0;
   uint16_t voltage_dV_ = PROVISIONAL_DAILY_DV;  // the voltage returned last
+  uint32_t last_step_ms_ = 0;                   // the last step down, or the end of the top-up
 };
 
 }  // namespace givenergy_lv

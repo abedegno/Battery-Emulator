@@ -149,11 +149,14 @@ TEST_F(GivEnergyLvTopUpTest, HoldsThirtyMinutesAtFullThenDrops) {
   EXPECT_FALSE(raised(EVENT_TOPUP_END));
 
   // The battery still asks after the hold: that is not a new request.
-  EXPECT_EQ(run_until(now_ + SECOND_MS, false, true), 560);
+  EXPECT_EQ(run_until(now_ + SECOND_MS, false, true), 568);
   EXPECT_EQ(t.state(), TopUpState::Idle);
   EXPECT_EQ(t.reason(), TopUpReason::None);
   EXPECT_TRUE(raised(EVENT_TOPUP_END));
   EXPECT_FALSE(raised(EVENT_TOPUP_TIMEOUT));
+  // Down to the daily voltage by 0.1 V a minute: 8 steps.
+  EXPECT_EQ(run_until(now_ + 8 * MINUTE_MS - SECOND_MS, false, true), 561);
+  EXPECT_EQ(run_until(now_ + SECOND_MS, false, true), 560);
   run_until(now_ + DAY_MS, false, true, REST_DV, MINUTE_MS);
   EXPECT_EQ(t.state(), TopUpState::Idle);
   EXPECT_FALSE(raised(EVENT_TOPUP_END));
@@ -182,9 +185,10 @@ TEST_F(GivEnergyLvTopUpTest, TimeLimitWithZeroChargeLimit) {
   tick(false, true);
   EXPECT_EQ(run_until(6 * HOUR_MS - SECOND_MS, false, true), 568);
   EXPECT_EQ(t.state(), TopUpState::Charging);
-  EXPECT_EQ(run_until(6 * HOUR_MS, false, true), 560);
+  EXPECT_EQ(run_until(6 * HOUR_MS, false, true), 568);
   EXPECT_EQ(t.state(), TopUpState::Idle);
   EXPECT_TRUE(raised(EVENT_TOPUP_TIMEOUT));
+  EXPECT_EQ(run_until(6 * HOUR_MS + 8 * MINUTE_MS, false, true), 560);  // stepped down
   EXPECT_FALSE(raised(EVENT_TOPUP_END));
 
   // The request is still set: nothing new for 24 hours.
@@ -253,10 +257,11 @@ TEST_F(GivEnergyLvTopUpTest, WorksAcrossMillisWrap) {
 // down with the pack and never goes up again.
 TEST_F(GivEnergyLvTopUpTest, StepsDownWithThePackAfterATopUp) {
   complete_topup(566);
-  EXPECT_EQ(last_, 567);
+  EXPECT_EQ(last_, 568);  // the hold has just ended: no step yet
 
   uint16_t pack = 566, previous = last_;
   bool reached_daily = false;
+  unsigned long last_step_ms = now_;
   for (int step = 1; pack > 540; step++) {
     now_ += 10 * SECOND_MS;
     if (step % 6 == 0) {
@@ -266,6 +271,11 @@ TEST_F(GivEnergyLvTopUpTest, StepsDownWithThePackAfterATopUp) {
     EXPECT_GT(v, pack);
     EXPECT_LE(v, previous);
     EXPECT_GE(v, 560);
+    if (v != previous) {
+      EXPECT_EQ(v, previous - 1);
+      EXPECT_GE(now_ - last_step_ms, MINUTE_MS);
+      last_step_ms = now_;
+    }
     if (v == 560 && !reached_daily) {
       reached_daily = true;
       EXPECT_LT(pack, 560);  // 56.0 V only once the pack has settled below it
@@ -298,10 +308,35 @@ TEST_F(GivEnergyLvTopUpTest, StepDownSurvivesASunnySpell) {
 
 TEST_F(GivEnergyLvTopUpTest, NewTopUpMayRaiseTheVoltageMidStepDown) {
   complete_topup(566);
-  now_ += SECOND_MS;
-  EXPECT_EQ(tick(false, false, 564), 565);
+  now_ += MINUTE_MS;
+  EXPECT_EQ(tick(false, false, 564), 567);
+  now_ += MINUTE_MS;
+  EXPECT_EQ(tick(false, false, 564), 566);
   now_ += SECOND_MS;
   EXPECT_EQ(tick(false, true, 564), 568);  // only a start goes up
+}
+
+// Evening after a top-up: a house load pulls the pack down for a second, then it rebounds. A
+// dip must not drag the voltage sent below where the pack rebounds to.
+TEST_F(GivEnergyLvTopUpTest, ShortDipUnderLoadDoesNotDragTheVoltageDown) {
+  complete_topup(566);
+  ASSERT_EQ(last_, 568);
+  uint16_t previous = last_;
+  unsigned long last_step_ms = now_;
+  for (int second = 1; second <= 30 * 60; second++) {
+    now_ += SECOND_MS;
+    const uint16_t pack = second == 1 ? 552 : (second < 60 ? 566 : 563);
+    const uint16_t v = tick(false, false, pack);
+    EXPECT_GT(v, pack) << "at second " << second;
+    EXPECT_LE(v, previous);
+    if (v != previous) {
+      EXPECT_EQ(v, previous - 1);
+      EXPECT_GE(now_ - last_step_ms, MINUTE_MS);
+      last_step_ms = now_;
+    }
+    previous = v;
+  }
+  EXPECT_EQ(last_, 564);  // settled one step above the rebounded pack
 }
 
 TEST(GivEnergyLvTopUpFull, FullFromTheAlarmOrAPackLatch) {

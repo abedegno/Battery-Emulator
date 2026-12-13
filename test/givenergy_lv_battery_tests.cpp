@@ -316,3 +316,18 @@ TEST_F(GivEnergyLvBatteryTest, OverVoltageAlarmCountsAsFull) {
   run(battery, fake, 5000);
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
 }
+
+TEST_F(GivEnergyLvBatteryTest, NoTopUpWithoutBatteryData) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  // The battery never answers: 8 days of update_values, once a minute.
+  for (unsigned long minute = 1; minute <= 8UL * 24 * 60; minute++) {
+    set_millis64(now_ + minute * 60000UL);
+    battery.update_values();
+  }
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Idle);
+  EXPECT_EQ(battery.topup_hours_since_full(), 0u);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 0);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_TIMEOUT)->occurences, 0);
+  EXPECT_NE(get_event_pointer(EVENT_TOPUP_TIMEOUT)->state, EVENT_STATE_ACTIVE);
+}

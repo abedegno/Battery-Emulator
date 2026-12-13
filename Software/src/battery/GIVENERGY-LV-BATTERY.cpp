@@ -43,14 +43,16 @@ void GivEnergyLvBattery::setup() {
 }
 
 void GivEnergyLvBattery::update_values() {
-  // Before the first holding reply nothing counts as full or as a request, and the pack reads 0 V.
+  // The top-up only runs once the battery has answered: until then no hours are counted and
+  // nothing starts, as there is no battery data to act on.
+  if (poller.holding_good_ms() == 0) {
+    givenergy_lv::map_to_datalayer(poller, datalayer.battery, topup_settings.daily_dV);
+    return;
+  }
   const givenergy_lv::Snapshot& hr = poller.holding();
-  const bool read = poller.holding_good_ms() != 0;
-  const bool full = givenergy_lv::battery_full(poller);
-  topup_request = read && givenergy_lv::battery_requests_full(hr.hr15, hr.firmware);
-  const uint16_t pack_dV = read ? hr.voltage_cV / 10 : 0;
-  const uint16_t charge_voltage_dV =
-      topup.tick(millis(), full, topup_request, hr.firmware, pack_dV, topup_settings, battery_index);
+  topup_request = givenergy_lv::battery_requests_full(hr.hr15, hr.firmware);
+  const uint16_t charge_voltage_dV = topup.tick(millis(), givenergy_lv::battery_full(poller), topup_request,
+                                                hr.firmware, hr.voltage_cV / 10, topup_settings, battery_index);
   givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage_dV);
 }
 
