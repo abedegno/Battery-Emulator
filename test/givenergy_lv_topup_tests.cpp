@@ -376,3 +376,44 @@ TEST_F(GivEnergyLvTopUpTest, EventsFollowTheBatteryNumber) {
   EXPECT_EQ(state_of(EVENT_TOPUP_START_BAT2), EVENT_STATE_ACTIVE);
   EXPECT_EQ(state_of(EVENT_TOPUP_START), EVENT_STATE_INACTIVE);
 }
+
+// A reboot during or just after a top-up: the first tick finds the pack still high.
+TEST_F(GivEnergyLvTopUpTest, FirstTickStartsAboveAHighPack) {
+  EXPECT_EQ(tick(false, false, 566), 567);
+  uint16_t pack = 566, previous = last_;
+  unsigned long last_step_ms = now_;
+  for (int second = 1; second <= 30 * 60; second++) {
+    now_ += SECOND_MS;
+    if (second % 120 == 0 && pack > 540) {
+      pack--;  // settles by 0.1 V every two minutes
+    }
+    const uint16_t v = tick(false, false, pack);
+    EXPECT_GT(v, pack) << "at second " << second;
+    EXPECT_LE(v, previous);
+    if (v != previous) {
+      EXPECT_EQ(v, previous - 1);
+      EXPECT_GE(now_ - last_step_ms, MINUTE_MS);
+      last_step_ms = now_;
+    }
+    previous = v;
+  }
+  EXPECT_EQ(last_, 560);
+}
+
+TEST_F(GivEnergyLvTopUpTest, FirstTickWithAPackAtRestGivesTheDailyVoltage) {
+  EXPECT_EQ(tick(false, false, 530), 560);
+}
+
+TEST_F(GivEnergyLvTopUpTest, FirstTickIsCappedAtTheTopUpCap) {
+  EXPECT_EQ(tick(false, false, 572, 3020), 569);
+}
+
+TEST_F(GivEnergyLvTopUpTest, RaisedDailySettingStaysAboveThePack) {
+  EXPECT_EQ(tick(false, false, 530), 560);
+  s.daily_dV = 562;
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, 530), 562);
+  s.daily_dV = 563;
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, 564), 565);
+}

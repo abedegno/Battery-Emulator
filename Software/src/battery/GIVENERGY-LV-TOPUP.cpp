@@ -64,6 +64,17 @@ bool battery_requests_full(uint16_t hr15, uint16_t hr13) {
   return hr13 >= FIRST_REQUEST_FIRMWARE && (hr15 & HR15_REQUEST) != 0;
 }
 
+// The lowest output that keeps the pack below it: max(daily_dV, pack_dV + 1), but no higher than
+// the top-up cap.
+uint16_t TopUp::floor_dV(const TopUpSettings& s, uint16_t pack_dV, uint16_t hr13) {
+  const uint32_t cap = topup_cap_dV(hr13);
+  uint32_t v = static_cast<uint32_t>(pack_dV) + 1U;
+  if (v > cap) {
+    v = cap;
+  }
+  return v > s.daily_dV ? static_cast<uint16_t>(v) : s.daily_dV;
+}
+
 uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr13, uint16_t pack_dV,
                      const TopUpSettings& s, uint8_t battery) {
   // Differences are taken in 32 bits, as millis() is on the board, so they survive its wrap.
@@ -71,7 +82,10 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
   if (!started_) {
     started_ = true;
     hour_start_ms_ = now;
-    voltage_dV_ = s.daily_dV;
+    // After a reboot during or just after a top-up the pack may still sit above the daily voltage,
+    // so start above the pack and let the step down bring it to daily.
+    voltage_dV_ = floor_dV(s, pack_dV, hr13);
+    last_step_ms_ = now;
   }
 
   // The start and end events are raised for one tick, as the balancing events are.
@@ -142,12 +156,17 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
   if (state_ != TopUpState::Idle) {
     voltage_dV_ = min16(s.topup_dV, topup_cap_dV(hr13));
     last_step_ms_ = now;
-  } else if (voltage_dV_ <= s.daily_dV) {
-    voltage_dV_ = s.daily_dV;
-  } else if (now - last_step_ms_ >= STEP_DOWN_INTERVAL_MS && voltage_dV_ - 1U >= pack_dV + 1U) {
+  } else if (voltage_dV_ < s.daily_dV) {
+    // The daily setting has been raised above the output: it goes up to the new daily voltage, or
+    // above the pack if the pack is higher still.
+    voltage_dV_ = floor_dV(s, pack_dV, hr13);
+    last_step_ms_ = now;
+  } else if (voltage_dV_ > s.daily_dV && now - last_step_ms_ >= STEP_DOWN_INTERVAL_MS &&
+             voltage_dV_ - 1U >= pack_dV + 1U) {
     // Steps down toward the daily voltage by 0.1 V at most once a minute, and only while the pack
-    // is below the lower voltage, so the safety layer does not see the pack above the voltage it is
-    // sent. A short dip under load does not pull it down, so the pack's rebound stays below it.
+    // is at least 0.1 V below the lower voltage, so the safety layer does not see the pack above
+    // the voltage it is sent. A short dip under load moves it by one step at most, so the pack's
+    // rebound stays below it.
     voltage_dV_--;
     last_step_ms_ = now;
   }

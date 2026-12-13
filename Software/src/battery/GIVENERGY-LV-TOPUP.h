@@ -53,8 +53,9 @@ class TopUp {
   // During a top-up that is min(topup_dV, topup_cap_dV(hr13)). Outside one it steps down to
   // daily_dV by 1 dV at most once a minute, and only to a voltage at or above pack_dV + 1 at the
   // moment of the step. So after a top-up it follows the pack down as the pack settles, a short
-  // dip does not drag it down, and it never goes up except when a top-up starts (or daily_dV
-  // itself is raised, when it returns daily_dV at once).
+  // dip does not drag it down, and it never goes up except when a top-up starts or daily_dV itself
+  // is raised. The first tick, and a raised daily_dV, give max(daily_dV, pack_dV + 1) capped at
+  // topup_cap_dV(hr13), so a reboot with the pack still high does not send a voltage below it.
   //
   // The battery class calls it only once the battery has answered, so no hours are counted and no
   // top-up starts without battery data.
@@ -70,6 +71,7 @@ class TopUp {
 
  private:
   void start(TopUpReason why, uint32_t now, uint8_t battery);
+  static uint16_t floor_dV(const TopUpSettings& s, uint16_t pack_dV, uint16_t hr13);
 
   bool started_ = false;  // false until the first tick
   TopUpState state_ = TopUpState::Idle;
