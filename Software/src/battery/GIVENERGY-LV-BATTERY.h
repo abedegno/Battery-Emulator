@@ -27,17 +27,17 @@ class GivEnergyLvBattery : public RS485Battery {
   static constexpr const char* Name = "GivEnergy LV battery via RS485";
 
  private:
-  // The battery's own cell protection, so that Battery-Emulator's checks never act before it does.
-  // Over-voltage protection is at 3700 mV (givenergy-design research/battery-full-behaviour.md),
-  // and the inverter accepts cells between 2200 and 3700 mV (bms-analysis
-  // docs/07-emulator-implications.md). The firmware notes give no cell imbalance protection, so
-  // the deviation allowed is wide enough not to act first.
-  static constexpr uint16_t MAX_CELL_VOLTAGE_MV = 3700;
-  static constexpr uint16_t MIN_CELL_VOLTAGE_MV = 2200;
+  // The battery protects a cell above 3700 mV and below 2200 mV. These limits sit one step beyond
+  // that, so Battery-Emulator's checks (cell max >= limit, cell min <= limit) never act before the
+  // battery does. They also keep the datalayer's 3700 mV starting values from raising a cell event
+  // before the first pack has been read. No cell imbalance protection is known for the battery,
+  // so the deviation allowed is wide enough not to act first.
+  static constexpr uint16_t MAX_CELL_VOLTAGE_MV = 3701;
+  static constexpr uint16_t MIN_CELL_VOLTAGE_MV = 2199;
   static constexpr uint16_t MAX_CELL_DEVIATION_MV = 500;
 
   givenergy_lv::Poller poller;
-  // False when rs485_begin failed: Serial2 is then never touched again.
+  // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
   uint32_t good_replies_seen = 0;
 };

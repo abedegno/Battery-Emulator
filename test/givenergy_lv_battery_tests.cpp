@@ -11,6 +11,7 @@
 #include "../Software/src/battery/GIVENERGY-LV-BATTERY.h"
 #include "../Software/src/datalayer/datalayer.h"
 #include "../Software/src/devboard/hal/hal.h"
+#include "../Software/src/devboard/safety/safety.h"
 #include "../Software/src/devboard/utils/events.h"
 #include "../Software/src/devboard/utils/types.h"
 #include "../Software/src/inverter/GIVENERGY-LV-FRAMES.h"
@@ -166,11 +167,32 @@ TEST_F(GivEnergyLvBatteryTest, SetupSetsLfpAndTheBatterysOwnCellLimits) {
   GivEnergyLvBattery battery;
   battery.setup();
   EXPECT_EQ(datalayer.battery.info.chemistry, battery_chemistry_enum::LFP);
-  EXPECT_EQ(datalayer.battery.info.max_cell_voltage_mV, 3700);
-  EXPECT_EQ(datalayer.battery.info.min_cell_voltage_mV, 2200);
+  EXPECT_EQ(datalayer.battery.info.max_cell_voltage_mV, 3701);
+  EXPECT_EQ(datalayer.battery.info.min_cell_voltage_mV, 2199);
   EXPECT_EQ(datalayer.battery.info.max_cell_voltage_deviation_mV, 500);
   EXPECT_STREQ(datalayer.system.info.battery_protocol, GivEnergyLvBattery::Name);
   EXPECT_FALSE(datalayer.system.status.battery_allows_contactor_closing);
+}
+
+TEST_F(GivEnergyLvBatteryTest, NoCellEventBeforeTheFirstPackIsRead) {
+  // The datalayer starts both cell values at 3700 mV. The safety layer checks battery 1's cells
+  // from boot, so those starting values must sit inside the limits setup sets.
+  datalayer.system.info.CPU_free_heap = 200000;  // keeps the low-heap check quiet
+  GivEnergyLvBattery battery_under_test;
+  battery_under_test.setup();
+  Battery* const saved = battery;
+  battery = &battery_under_test;
+  FakeBattery fake;
+  fake.answering = false;
+  for (int second = 0; second < 5; second++) {
+    run(battery_under_test, fake, 1000);
+    update_machineryprotection(now_);
+  }
+  battery = saved;
+  EXPECT_EQ(datalayer.battery.status.cell_max_voltage_mV, 3700);
+  EXPECT_EQ(datalayer.battery.status.cell_min_voltage_mV, 3700);
+  EXPECT_NE(get_event_pointer(EVENT_CELL_OVER_VOLTAGE)->state, EVENT_STATE_ACTIVE);
+  EXPECT_NE(get_event_pointer(EVENT_CELL_UNDER_VOLTAGE)->state, EVENT_STATE_ACTIVE);
 }
 
 TEST_F(GivEnergyLvBatteryTest, PollsAndFillsTheDatalayer) {
