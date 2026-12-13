@@ -26,6 +26,14 @@ uint32_t since(unsigned long now_ms, unsigned long then_ms) {
 }  // namespace
 
 size_t Poller::next_request(unsigned long now_ms, uint8_t* out) {
+  // First, so that a noisy line, which keeps the quiet wait below from ending, cannot keep stale
+  // packs reported as present.
+  for (PackState& p : packs_) {
+    if (p.present && since(now_ms, p.last_good_ms) >= PACK_STALE_MS) {
+      p.present = false;
+    }
+  }
+
   check_timeout(now_ms);
   if (in_flight_) {
     return 0;
@@ -35,12 +43,6 @@ size_t Poller::next_request(unsigned long now_ms, uint8_t* out) {
       return 0;
     }
     need_quiet_ = false;
-  }
-
-  for (PackState& p : packs_) {
-    if (p.present && since(now_ms, p.last_good_ms) >= PACK_STALE_MS) {
-      p.present = false;
-    }
   }
 
   if (!started_) {

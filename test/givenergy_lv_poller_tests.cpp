@@ -88,6 +88,7 @@ struct Sim {
   Slot slots[6] = {Slot::Silent, Slot::Pack, Slot::Empty, Slot::Empty, Slot::Empty, Slot::Empty};
   Snapshot snaps[6] = {};
   uint64_t silent_until_us = 0;
+  uint64_t noise_every_us = 0;                    // when set, a junk byte reaches the poller this often
   std::deque<std::pair<uint64_t, uint8_t>> line;  // bytes on their way to the poller
   std::vector<Request> sent;
   uint64_t last_byte_ms = 0;  // when the poller last received a byte
@@ -146,6 +147,11 @@ struct Sim {
         poller.on_bytes(arrived, count, now_ms());
         count = 0;
       }
+    }
+    if (noise_every_us != 0 && now_us % noise_every_us == 0) {
+      const uint8_t junk = 0xA5;
+      last_byte_ms = t_ms();
+      poller.on_bytes(&junk, 1, now_ms());
     }
     uint8_t out[16];
     const size_t n = poller.next_request(now_ms(), out);
@@ -206,18 +212,28 @@ TEST(GivEnergyLvPoller, NeverTwoRequestsInFlight) {
   sim.slots[4] = Slot::Silent;
   // Every fifth reply is cut short, so the poller has to wait for the timeout.
   int n = 0;
-  sim.mangle = [&n](const std::vector<uint8_t>&, std::vector<uint8_t>& reply) {
+  std::vector<uint64_t> cut;  // when each request with a cut reply went out
+  sim.mangle = [&n, &cut, &sim](const std::vector<uint8_t>&, std::vector<uint8_t>& reply) {
     if (++n % 5 == 0 && reply.size() > 10) {
       reply.resize(10);
+      cut.push_back(sim.t_ms());
     }
   };
   sim.run_ms(10 * 60 * 1000);
   EXPECT_FALSE(sim.overlap);
+  ASSERT_GT(cut.size(), 100u);
   // After a reply that was cut short, the next request waits for the timeout and the silence.
+  size_t checked = 0;
   for (size_t i = 1; i < sim.sent.size(); i++) {
     const uint64_t gap = sim.sent[i].t_ms - sim.sent[i - 1].t_ms;
-    EXPECT_GE(gap, 90u);  // long enough for any whole reply to arrive
+    if (std::find(cut.begin(), cut.end(), sim.sent[i - 1].t_ms) != cut.end()) {
+      EXPECT_GE(gap, givenergy_lv::REPLY_TIMEOUT_MS + givenergy_lv::SILENCE_AFTER_ERROR_MS);
+      checked++;
+    } else {
+      EXPECT_GE(gap, 90u);  // long enough for any whole reply to arrive
+    }
   }
+  EXPECT_EQ(checked, cut.size() - (cut.back() == sim.sent.back().t_ms ? 1 : 0));
   EXPECT_GT(sim.poller.good_replies(), 1000u);
 }
 
@@ -446,6 +462,59 @@ TEST(GivEnergyLvPoller, PacksAreFoundSoonAfterBatteryBoot) {
   EXPECT_EQ(sim.poller.pack_count(), 1);
   EXPECT_TRUE(sim.poller.pack(1).present);
   EXPECT_EQ(sim.poller.pack(1).snap.cycles, 740);
+}
+
+TEST(GivEnergyLvPoller, NoisyLineStillDropsStalePacks) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  sim.run_ms(10000);
+  ASSERT_EQ(sim.poller.pack_count(), 2);
+  // The battery goes quiet and junk arrives every 50 ms, so the line never has 125 ms of silence.
+  for (auto& slot : sim.slots) {
+    slot = Slot::Silent;
+  }
+  sim.noise_every_us = 50000;
+  sim.run_ms(givenergy_lv::PACK_STALE_MS);
+  EXPECT_EQ(sim.poller.pack_count(), 0);
+  EXPECT_FALSE(sim.poller.pack(1).present);
+  EXPECT_FALSE(sim.poller.pack(2).present);
+}
+
+TEST(GivEnergyLvPoller, PackWhoseBlock1TurnsEmptyIsDroppedQuickly) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  sim.run_ms(10000);
+  ASSERT_EQ(sim.poller.pack_count(), 2);
+  sim.slots[2] = Slot::Empty;
+  // Two pack cycles at most: six blocks each, at no more than seven blocks per holding period.
+  const uint64_t start = sim.t_ms();
+  while (sim.poller.pack(2).present && sim.t_ms() - start < 10000) {
+    sim.step();
+  }
+  EXPECT_FALSE(sim.poller.pack(2).present);
+  EXPECT_LE(sim.t_ms() - start, 4000u);  // well before the next scan or the stale timer
+  EXPECT_TRUE(sim.poller.pack(1).present);
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+}
+
+TEST(GivEnergyLvPoller, GoodReplyWithTrailingJunkDecodesThenWaitsForQuiet) {
+  Poller poller;
+  uint8_t request[16];
+  ASSERT_EQ(poller.next_request(0, request), givenergy_lv::REQUEST_LEN);
+  ASSERT_EQ(request[1], 3);
+  uint8_t reply[givenergy_lv::MAX_REPLY_LEN + 3];
+  const size_t len = givenergy_lv::build_reply(request, pack_snapshot(740, 3517), reply);
+  reply[len] = 0x00;
+  reply[len + 1] = 0xFF;
+  reply[len + 2] = 0x12;
+  poller.on_bytes(reply, len + 3, 200);
+  EXPECT_EQ(poller.good_replies(), 1u);
+  EXPECT_EQ(poller.bad_replies(), 0u);
+  EXPECT_EQ(poller.holding_good_ms(), 200u);
+  EXPECT_EQ(poller.holding().soc_pct, 97);
+  uint8_t out[16];
+  EXPECT_EQ(poller.next_request(200 + givenergy_lv::SILENCE_AFTER_ERROR_MS - 1, out), 0u);
+  EXPECT_EQ(poller.next_request(200 + givenergy_lv::SILENCE_AFTER_ERROR_MS, out), givenergy_lv::REQUEST_LEN);
 }
 
 }  // namespace
