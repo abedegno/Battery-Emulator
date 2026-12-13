@@ -50,6 +50,9 @@ struct Snapshot {
   uint16_t limit_cA;            // HR25, only used by the G3 below firmware 3011
   uint16_t charge_limit_cA;     // HR26
   uint16_t discharge_limit_cA;  // HR27
+  // Read back from a real battery only. The encoder always sends 0x0065 in HR0 and 0 in HR15.
+  uint16_t hr15;
+  uint16_t hr0;
   // IR block 1
   int16_t sensor_temps_dC[5];
   // IR block 2
@@ -77,6 +80,40 @@ struct Snapshot {
 // Writes the reply to an 8-byte request into out (MAX_REPLY_LEN bytes) and
 // returns its length, or 0 when the battery would stay silent.
 size_t build_reply(const uint8_t* request, const Snapshot& s, uint8_t* out);
+
+// The other direction: polling a real battery. Only reads can be built; there is no way to make
+// an FC6 or FC16 request with this codec.
+
+// Writes an FC3 or FC4 read request (REQUEST_LEN bytes) into out and returns REQUEST_LEN, or 0 for
+// any other function.
+size_t build_read_request(uint8_t device, uint8_t function, uint16_t start, uint16_t count, uint8_t* out);
+
+// The length of a normal reply to an 8-byte read request: 5 + 2 * count for FC3, 6 + 2 * count for
+// FC4 (the start address takes two bytes where Modbus has a one-byte count). 0 for other functions.
+size_t expected_reply_len(const uint8_t* request);
+
+enum class ReplyStatus {
+  Ok,          // a complete reply to this request with a valid CRC
+  Incomplete,  // too short so far; more bytes may still arrive
+  BadCrc,      // long enough, but the CRC is wrong
+  Exception,   // a 5-byte exception reply: device, 0x80 | function, code, CRC
+  Mismatch,    // a valid frame, but not the reply to this request
+};
+
+ReplyStatus check_reply(const uint8_t* request, const uint8_t* reply, size_t len);
+
+// Each decoder takes a whole reply, checks that it is the right kind of frame with a valid CRC and
+// fills the fields that the frame carries. On false the snapshot is left as it was.
+// decode_holding wants the FC3 reply to HR0..HR27; the block decoders want the FC4 reply to
+// their block.
+bool decode_holding(const uint8_t* reply, size_t len, Snapshot& s);
+bool decode_block1(const uint8_t* reply, size_t len, Snapshot& s);
+bool decode_block2(const uint8_t* reply, size_t len, Snapshot& s);
+bool decode_block3(const uint8_t* reply, size_t len, Snapshot& s);
+
+// True for a valid block 1 reply from an empty slot: all zeros, with 0xF556 (-273.0 degrees C) in
+// the five temperature fields.
+bool block1_is_absent(const uint8_t* reply, size_t len);
 
 }  // namespace givenergy_lv
 

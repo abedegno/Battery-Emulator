@@ -219,3 +219,172 @@ TEST(GivEnergyLvFrames, ASerialSettingMustBeTenLettersOrDigits) {
   EXPECT_FALSE(givenergy_lv::valid_serial("DX2319/000"));
   EXPECT_FALSE(givenergy_lv::valid_serial("DX2319\303\25100"));  // 10 bytes, with an e-acute in UTF-8
 }
+
+// The reverse direction: polling a real battery and decoding what it sends.
+
+namespace {
+
+std::vector<uint8_t> request(uint8_t device, uint8_t function, uint16_t start, uint16_t count) {
+  uint8_t out[givenergy_lv::REQUEST_LEN];
+  const size_t len = givenergy_lv::build_read_request(device, function, start, count, out);
+  return std::vector<uint8_t>(out, out + len);
+}
+
+void expect_same_snapshot(const givenergy_lv::Snapshot& a, const givenergy_lv::Snapshot& b) {
+  EXPECT_STREQ(a.serial, b.serial);
+  EXPECT_EQ(a.firmware, b.firmware);
+  EXPECT_EQ(a.capacity_Ah, b.capacity_Ah);
+  EXPECT_EQ(a.clock_hash, b.clock_hash);
+  EXPECT_EQ(a.status, b.status);
+  EXPECT_EQ(a.alarms, b.alarms);
+  EXPECT_EQ(a.soc_pct, b.soc_pct);
+  EXPECT_EQ(a.voltage_cV, b.voltage_cV);
+  EXPECT_EQ(a.current_cA, b.current_cA);
+  EXPECT_EQ(a.temperature_C, b.temperature_C);
+  EXPECT_EQ(a.limit_cA, b.limit_cA);
+  EXPECT_EQ(a.charge_limit_cA, b.charge_limit_cA);
+  EXPECT_EQ(a.discharge_limit_cA, b.discharge_limit_cA);
+  EXPECT_EQ(a.hr15, b.hr15);
+  EXPECT_EQ(a.hr0, b.hr0);
+  for (int i = 0; i < 5; i++) {
+    EXPECT_EQ(a.sensor_temps_dC[i], b.sensor_temps_dC[i]) << "sensor " << i;
+  }
+  EXPECT_EQ(a.cell_count, b.cell_count);
+  EXPECT_EQ(a.cycles, b.cycles);
+  EXPECT_EQ(a.pack_voltage_mV, b.pack_voltage_mV);
+  EXPECT_EQ(a.cell_sum_mV, b.cell_sum_mV);
+  EXPECT_EQ(a.current_mA, b.current_mA);
+  EXPECT_EQ(a.full_capacity_cAh, b.full_capacity_cAh);
+  EXPECT_EQ(a.design_capacity_cAh, b.design_capacity_cAh);
+  EXPECT_EQ(a.remaining_cAh, b.remaining_cAh);
+  EXPECT_EQ(a.block2_soc_pct, b.block2_soc_pct);
+  EXPECT_EQ(a.block2_word28, b.block2_word28);
+  EXPECT_EQ(a.block2_word32, b.block2_word32);
+  for (int i = 0; i < 16; i++) {
+    EXPECT_EQ(a.cells_mV[i], b.cells_mV[i]) << "cell " << i;
+  }
+  EXPECT_EQ(a.temp_max_dC, b.temp_max_dC);
+  EXPECT_EQ(a.temp_min_dC, b.temp_min_dC);
+  EXPECT_EQ(a.cell_max_mV, b.cell_max_mV);
+  EXPECT_EQ(a.cell_min_mV, b.cell_min_mV);
+}
+
+// captured_snapshot() as the decoders see it: HR0 is the device marker the encoder always sends,
+// and HR15 is always 0 from the encoder.
+givenergy_lv::Snapshot captured_snapshot_as_decoded() {
+  givenergy_lv::Snapshot s = captured_snapshot();
+  s.hr0 = 0x0065;
+  s.hr15 = 0;
+  return s;
+}
+
+givenergy_lv::Snapshot decode_all(const std::vector<uint8_t>& hr, const std::vector<uint8_t>& b1,
+                                  const std::vector<uint8_t>& b2, const std::vector<uint8_t>& b3) {
+  givenergy_lv::Snapshot s{};
+  EXPECT_TRUE(givenergy_lv::decode_holding(hr.data(), hr.size(), s));
+  EXPECT_TRUE(givenergy_lv::decode_block1(b1.data(), b1.size(), s));
+  EXPECT_TRUE(givenergy_lv::decode_block2(b2.data(), b2.size(), s));
+  EXPECT_TRUE(givenergy_lv::decode_block3(b3.data(), b3.size(), s));
+  return s;
+}
+
+}  // namespace
+
+TEST(GivEnergyLvFrames, ReadRequestMatchesCapturedPoll) {
+  uint8_t out[8];
+  ASSERT_EQ(givenergy_lv::build_read_request(1, 3, 0, 28, out), 8u);
+  EXPECT_EQ(std::vector<uint8_t>(out, out + 8), kHrPoll);
+  EXPECT_EQ(request(1, 4, givenergy_lv::BLOCK1_START, givenergy_lv::BLOCK1_COUNT), kBlock1Poll);
+  EXPECT_EQ(request(1, 4, givenergy_lv::BLOCK2_START, givenergy_lv::BLOCK2_COUNT), kBlock2Poll);
+  EXPECT_EQ(request(1, 4, givenergy_lv::BLOCK3_START, givenergy_lv::BLOCK3_COUNT), kBlock3Poll);
+}
+
+TEST(GivEnergyLvFrames, NoWriteRequestCanBeBuilt) {
+  uint8_t out[8];
+  EXPECT_EQ(givenergy_lv::build_read_request(1, 6, 4, 1, out), 0u);
+  EXPECT_EQ(givenergy_lv::build_read_request(1, 16, 0, 1, out), 0u);
+}
+
+TEST(GivEnergyLvFrames, ExpectedLengths) {
+  EXPECT_EQ(givenergy_lv::expected_reply_len(kHrPoll.data()), 61u);
+  EXPECT_EQ(givenergy_lv::expected_reply_len(kBlock1Poll.data()), 48u);
+  EXPECT_EQ(givenergy_lv::expected_reply_len(kBlock2Poll.data()), 44u);
+  EXPECT_EQ(givenergy_lv::expected_reply_len(kBlock3Poll.data()), 46u);
+  EXPECT_EQ(kCapturedHr.size(), 61u);
+  EXPECT_EQ(kCapturedBlock1.size(), 48u);
+  EXPECT_EQ(kCapturedBlock2.size(), 44u);
+  EXPECT_EQ(kCapturedBlock3.size(), 46u);
+}
+
+TEST(GivEnergyLvFrames, RoundTripEveryBlock) {
+  givenergy_lv::Snapshot s = captured_snapshot();
+  // Values that use every bit of the wider and signed fields.
+  s.clock_hash = 0x89ABCDEF;
+  s.current_cA = -32000;
+  s.temperature_C = -12;
+  s.current_mA = -2000000;
+  s.full_capacity_cAh = 125000;
+  s.sensor_temps_dC[4] = -52;
+  s.temp_min_dC = -52;
+  givenergy_lv::Snapshot expected = s;
+  expected.hr0 = 0x0065;
+  expected.hr15 = 0;
+  const givenergy_lv::Snapshot decoded =
+      decode_all(reply_to(kHrPoll, s), reply_to(kBlock1Poll, s), reply_to(kBlock2Poll, s), reply_to(kBlock3Poll, s));
+  expect_same_snapshot(decoded, expected);
+}
+
+TEST(GivEnergyLvFrames, DecodesCapturedGoldenFrames) {
+  expect_same_snapshot(decode_all(kCapturedHr, kCapturedBlock1, kCapturedBlock2, kCapturedBlock3),
+                       captured_snapshot_as_decoded());
+}
+
+TEST(GivEnergyLvFrames, DecodersRejectFramesThatAreNotTheirs) {
+  givenergy_lv::Snapshot s{};
+  EXPECT_FALSE(givenergy_lv::decode_holding(kCapturedBlock1.data(), kCapturedBlock1.size(), s));
+  EXPECT_FALSE(givenergy_lv::decode_block1(kCapturedBlock2.data(), kCapturedBlock2.size(), s));
+  EXPECT_FALSE(givenergy_lv::decode_block2(kCapturedBlock3.data(), kCapturedBlock3.size(), s));
+  EXPECT_FALSE(givenergy_lv::decode_block3(kCapturedHr.data(), kCapturedHr.size(), s));
+  std::vector<uint8_t> corrupted = kCapturedHr;
+  corrupted[30] ^= 0x01;
+  EXPECT_FALSE(givenergy_lv::decode_holding(corrupted.data(), corrupted.size(), s));
+  EXPECT_FALSE(givenergy_lv::decode_holding(kCapturedHr.data(), kCapturedHr.size() - 1, s));
+  // A rejected frame leaves the snapshot alone.
+  EXPECT_EQ(s.voltage_cV, 0);
+}
+
+TEST(GivEnergyLvFrames, CheckReplyRejects) {
+  using givenergy_lv::ReplyStatus;
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), kCapturedHr.data(), kCapturedHr.size()), ReplyStatus::Ok);
+  EXPECT_EQ(givenergy_lv::check_reply(kBlock2Poll.data(), kCapturedBlock2.data(), kCapturedBlock2.size()),
+            ReplyStatus::Ok);
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), kCapturedHr.data(), 40), ReplyStatus::Incomplete);
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), kCapturedHr.data(), 0), ReplyStatus::Incomplete);
+  std::vector<uint8_t> flipped = kCapturedHr;
+  flipped[20] ^= 0x10;
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), flipped.data(), flipped.size()), ReplyStatus::BadCrc);
+  const std::vector<uint8_t> exception = with_crc({0x01, 0x83, 0x02});
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), exception.data(), exception.size()), ReplyStatus::Exception);
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), exception.data(), 3), ReplyStatus::Incomplete);
+  std::vector<uint8_t> bad_exception = exception;
+  bad_exception[2] = 0x03;
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), bad_exception.data(), bad_exception.size()), ReplyStatus::BadCrc);
+  const std::vector<uint8_t> from_device2 =
+      reply_to({0x02, 0x04, 0x00, 0x00, 0x00, 0x15, 0x31, 0xF6}, captured_snapshot());
+  EXPECT_EQ(givenergy_lv::check_reply(kBlock1Poll.data(), from_device2.data(), from_device2.size()),
+            ReplyStatus::Mismatch);
+  EXPECT_EQ(givenergy_lv::check_reply(kHrPoll.data(), kCapturedBlock1.data(), kCapturedBlock1.size()),
+            ReplyStatus::Mismatch);
+  // Right device and function, wrong block.
+  EXPECT_EQ(givenergy_lv::check_reply(kBlock1Poll.data(), kCapturedBlock3.data(), kCapturedBlock3.size()),
+            ReplyStatus::Mismatch);
+}
+
+TEST(GivEnergyLvFrames, AbsentSlotIsRecognised) {
+  const std::vector<uint8_t> device3 = reply_to(with_crc({0x03, 0x04, 0x00, 0x00, 0x00, 0x15}), captured_snapshot());
+  EXPECT_TRUE(givenergy_lv::block1_is_absent(device3.data(), device3.size()));
+  EXPECT_TRUE(givenergy_lv::block1_is_absent(kCapturedEmptyBlock1Device2.data(), kCapturedEmptyBlock1Device2.size()));
+  EXPECT_FALSE(givenergy_lv::block1_is_absent(kCapturedBlock1.data(), kCapturedBlock1.size()));
+  const std::vector<uint8_t> device1 = reply_to(kBlock1Poll, captured_snapshot());
+  EXPECT_FALSE(givenergy_lv::block1_is_absent(device1.data(), device1.size()));
+}
