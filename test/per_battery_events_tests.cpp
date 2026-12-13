@@ -43,6 +43,9 @@ const EVENTS_ENUM_TYPE kDriverEventBases[] = {
     EVENT_BATTERY_TOO_LOW_TO_HEAT,
     EVENT_BATTERY_COLD,
     EVENT_BATTERY_FIRMWARE_UNTESTED,
+    EVENT_TOPUP_START,
+    EVENT_TOPUP_END,
+    EVENT_TOPUP_TIMEOUT,
 };
 
 class PerBatteryEventsTest : public ::testing::Test {

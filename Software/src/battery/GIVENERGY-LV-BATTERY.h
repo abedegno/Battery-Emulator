@@ -5,15 +5,8 @@
 
 #include "GIVENERGY-LV-MAPPING.h"
 #include "GIVENERGY-LV-POLLER.h"
+#include "GIVENERGY-LV-TOPUP.h"
 #include "RS485Battery.h"
-
-namespace givenergy_lv {
-
-// The charge voltage sent to the inverter, 56.0 V. Provisional: plan 3 sets it, and Task 5
-// replaces this with the top-up controller's charge voltage.
-constexpr uint16_t PROVISIONAL_DAILY_DV = 560;
-
-}  // namespace givenergy_lv
 
 // A GivEnergy LV battery, or a stack of up to five, read over its RS485 link on Serial2. It only
 // ever sends read requests, so it never changes anything in the battery, and every limit it
@@ -26,6 +19,14 @@ class GivEnergyLvBattery : public RS485Battery {
   void receive();
   static constexpr const char* Name = "GivEnergy LV battery via RS485";
 
+  // The top-up controller's state, for the status page.
+  givenergy_lv::TopUpState topup_state() const { return topup.state(); }
+  givenergy_lv::TopUpReason topup_reason() const { return topup.reason(); }
+  uint32_t topup_hours_since_full() const { return topup.hours_since_full(); }
+  uint32_t topup_hours_until_due() const { return topup.hours_until_due(topup_settings); }
+  // True while the battery asks for a full charge (HR15 bit 0, from firmware 3018).
+  bool topup_requested() const { return topup_request; }
+
  private:
   // The battery protects a cell above 3700 mV and below 2200 mV. These limits sit one step beyond
   // that, so Battery-Emulator's checks (cell max >= limit, cell min <= limit) never act before the
@@ -37,6 +38,11 @@ class GivEnergyLvBattery : public RS485Battery {
   static constexpr uint16_t MAX_CELL_DEVIATION_MV = 500;
 
   givenergy_lv::Poller poller;
+  // The charge voltage comes from the top-up controller. The defaults for now; Task 6 makes the
+  // settings configurable.
+  givenergy_lv::TopUp topup;
+  givenergy_lv::TopUpSettings topup_settings;
+  bool topup_request = false;
   // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
   uint32_t good_replies_seen = 0;

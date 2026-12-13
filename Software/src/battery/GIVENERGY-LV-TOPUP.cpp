@@ -1,0 +1,167 @@
+#include "GIVENERGY-LV-TOPUP.h"
+
+#include "../devboard/utils/events.h"
+
+namespace givenergy_lv {
+
+namespace {
+
+constexpr uint32_t MINUTE_MS = 60UL * 1000UL, HOUR_MS = 60UL * MINUTE_MS;
+// After a timeout nothing starts a new top-up for this long.
+constexpr uint32_t RETRY_WAIT_MS = 24UL * HOUR_MS;
+// From this firmware the battery's pack over-voltage alarm sits higher, so the cap does too.
+constexpr uint16_t HIGHER_CAP_FIRMWARE = 3022;
+// Provisional: plan 3 sets these.
+constexpr uint16_t CAP_BELOW_3022_DV = 569, CAP_FROM_3022_DV = 574;
+
+// HR20 bit 2 and HR15 bit 0.
+constexpr uint16_t HR20_FULL = 0x0004, HR15_REQUEST = 0x0001;
+
+uint16_t min16(uint16_t a, uint16_t b) {
+  return a < b ? a : b;
+}
+
+}  // namespace
+
+uint16_t topup_cap_dV(uint16_t hr13) {
+  return hr13 >= HIGHER_CAP_FIRMWARE ? CAP_FROM_3022_DV : CAP_BELOW_3022_DV;
+}
+
+bool pack_full(const PackState& p) {
+  return p.present && p.complete && p.snap.full_capacity_cAh > 0 && p.snap.remaining_cAh >= p.snap.full_capacity_cAh;
+}
+
+bool battery_full(uint16_t hr20, const PackState* packs, uint8_t count) {
+  if (hr20 & HR20_FULL) {
+    return true;
+  }
+  for (uint8_t i = 0; i < count; i++) {
+    if (pack_full(packs[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool battery_full(const Poller& p) {
+  if (p.holding_good_ms() == 0) {
+    return false;
+  }
+  if (p.holding().alarms & HR20_FULL) {
+    return true;
+  }
+  for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
+    if (pack_full(p.pack(device))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool battery_requests_full(uint16_t hr15, uint16_t hr13) {
+  return hr13 >= FIRST_REQUEST_FIRMWARE && (hr15 & HR15_REQUEST) != 0;
+}
+
+uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr13, uint16_t pack_dV,
+                     const TopUpSettings& s, uint8_t battery) {
+  // Differences are taken in 32 bits, as millis() is on the board, so they survive its wrap.
+  const uint32_t now = static_cast<uint32_t>(now_ms);
+  if (!started_) {
+    started_ = true;
+    hour_start_ms_ = now;
+    voltage_dV_ = s.daily_dV;
+  }
+
+  // The start and end events are raised for one tick, as the balancing events are.
+  clear_event(EVENT_TOPUP_START, battery);
+  clear_event(EVENT_TOPUP_END, battery);
+
+  // Hours since full. Any full restarts the count, whether or not a top-up is running.
+  if (full) {
+    hours_since_full_ = 0;
+    hour_start_ms_ = now;
+    clear_event(EVENT_TOPUP_TIMEOUT, battery);
+  } else {
+    while (now - hour_start_ms_ >= HOUR_MS) {
+      hour_start_ms_ += HOUR_MS;
+      if (hours_since_full_ < UINT32_MAX) {
+        hours_since_full_++;
+      }
+    }
+  }
+
+  // A rise of the request is kept until a top-up can start; one that rises during a top-up is
+  // already answered by it.
+  if (request && !previous_request_ && state_ == TopUpState::Idle) {
+    request_pending_ = true;
+  }
+  previous_request_ = request;
+
+  // The top-up under way.
+  if (state_ != TopUpState::Idle) {
+    if (state_ == TopUpState::Charging && full) {
+      state_ = TopUpState::Holding;
+      hold_start_ms_ = now;
+    }
+    const uint64_t limit_ms = static_cast<uint64_t>(s.limit_h) * HOUR_MS;
+    const uint64_t hold_ms = static_cast<uint64_t>(s.hold_min) * MINUTE_MS;
+    if (state_ == TopUpState::Holding && (now - hold_start_ms_ >= hold_ms || now - topup_start_ms_ >= limit_ms)) {
+      // The battery reached full, so the top-up has done its job even if the time limit cuts the
+      // hold short.
+      state_ = TopUpState::Idle;
+      reason_ = TopUpReason::None;
+      set_event(EVENT_TOPUP_END, 0, battery);
+    } else if (state_ == TopUpState::Charging && now - topup_start_ms_ >= limit_ms) {
+      set_event(EVENT_TOPUP_TIMEOUT, static_cast<int16_t>(reason_), battery);
+      state_ = TopUpState::Idle;
+      reason_ = TopUpReason::None;
+      retry_wait_ = true;
+      retry_start_ms_ = now;
+      // A request still set is tried again once the wait is over.
+      request_pending_ = request;
+    }
+  }
+
+  // A new top-up.
+  if (retry_wait_ && now - retry_start_ms_ >= RETRY_WAIT_MS) {
+    retry_wait_ = false;
+  }
+  if (state_ == TopUpState::Idle && !retry_wait_) {
+    const bool due = s.every_days > 0 && hours_since_full_ >= static_cast<uint32_t>(s.every_days) * 24U;
+    if (request_pending_) {
+      start(TopUpReason::BatteryRequest, now, battery);
+    } else if (due) {
+      start(TopUpReason::Schedule, now, battery);
+    }
+  }
+
+  if (state_ != TopUpState::Idle) {
+    voltage_dV_ = min16(s.topup_dV, topup_cap_dV(hr13));
+  } else {
+    // Steps down toward the daily voltage, never below the pack, so the safety layer does not see
+    // the pack above the voltage it is sent. It never goes up here.
+    const uint32_t above_pack = static_cast<uint32_t>(pack_dV) + 1;
+    uint32_t v = voltage_dV_ < above_pack ? voltage_dV_ : above_pack;
+    if (v < s.daily_dV) {
+      v = s.daily_dV;
+    }
+    voltage_dV_ = static_cast<uint16_t>(v);
+  }
+  return voltage_dV_;
+}
+
+void TopUp::start(TopUpReason why, uint32_t now, uint8_t battery) {
+  state_ = TopUpState::Charging;
+  reason_ = why;
+  topup_start_ms_ = now;
+  request_pending_ = false;
+  clear_event(EVENT_TOPUP_TIMEOUT, battery);
+  set_event(EVENT_TOPUP_START, static_cast<int16_t>(why), battery);
+}
+
+uint32_t TopUp::hours_until_due(const TopUpSettings& s) const {
+  const uint32_t due_hours = static_cast<uint32_t>(s.every_days) * 24U;
+  return hours_since_full_ >= due_hours ? 0 : due_hours - hours_since_full_;
+}
+
+}  // namespace givenergy_lv

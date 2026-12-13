@@ -1,0 +1,343 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+
+#include "../Software/src/battery/GIVENERGY-LV-TOPUP.h"
+#include "../Software/src/datalayer/datalayer.h"
+#include "../Software/src/devboard/utils/events.h"
+
+// Tests for the top-up controller: the charge voltage it returns, its schedule, the battery's own
+// full charge request, the hold and the time limit, and the step down after a top-up.
+
+namespace {
+
+using givenergy_lv::TopUp;
+using givenergy_lv::TopUpReason;
+using givenergy_lv::TopUpSettings;
+using givenergy_lv::TopUpState;
+
+constexpr unsigned long SECOND_MS = 1000UL, MINUTE_MS = 60 * SECOND_MS, HOUR_MS = 60 * MINUTE_MS, DAY_MS = 24 * HOUR_MS;
+constexpr uint16_t FW = 3020;
+constexpr uint16_t REST_DV = 530;  // the pack at rest, below the daily voltage
+
+EVENTS_STATE_TYPE state_of(EVENTS_ENUM_TYPE e) {
+  return get_event_pointer(e)->state;
+}
+
+bool raised(EVENTS_ENUM_TYPE e) {
+  const EVENTS_STATE_TYPE s = state_of(e);
+  return s == EVENT_STATE_ACTIVE || s == EVENT_STATE_ACTIVE_LATCHED;
+}
+
+class GivEnergyLvTopUpTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    init_events();
+    reset_all_events();
+  }
+
+  // Ticks once a second (or every step_ms) up to the time end_ms, with the inputs held. Returns the
+  // last voltage. now_ is the time of the last tick.
+  uint16_t run_until(unsigned long end_ms, bool full = false, bool request = false, uint16_t pack_dV = REST_DV,
+                     unsigned long step_ms = SECOND_MS) {
+    uint16_t v = last_;
+    while (now_ + step_ms <= end_ms) {
+      now_ += step_ms;
+      v = tick(full, request, pack_dV);
+    }
+    return v;
+  }
+
+  uint16_t tick(bool full, bool request, uint16_t pack_dV = REST_DV, uint16_t hr13 = FW) {
+    last_ = t.tick(now_, full, request, hr13, pack_dV, s);
+    return last_;
+  }
+
+  // Runs a scheduled top-up to the end of its hold: 7 days, then full after an hour, then 30
+  // minutes of hold. The pack sits at pack_dV through the hold.
+  void complete_topup(uint16_t pack_dV) {
+    tick(false, false);
+    run_until(7 * DAY_MS, false, false, REST_DV, MINUTE_MS);
+    ASSERT_EQ(t.state(), TopUpState::Charging);
+    run_until(now_ + HOUR_MS, false, false, pack_dV, MINUTE_MS);
+    now_ += SECOND_MS;
+    tick(true, false, pack_dV);
+    ASSERT_EQ(t.state(), TopUpState::Holding);
+    run_until(now_ + 30 * MINUTE_MS, false, false, pack_dV);
+    ASSERT_EQ(t.state(), TopUpState::Idle);
+  }
+
+  TopUp t;
+  TopUpSettings s;
+  unsigned long now_ = 0;
+  uint16_t last_ = 0;
+};
+
+}  // namespace
+
+TEST_F(GivEnergyLvTopUpTest, DailyVoltageWhenIdle) {
+  EXPECT_EQ(t.tick(0, false, false, 3020, REST_DV, s), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(t.reason(), TopUpReason::None);
+  EXPECT_EQ(t.hours_since_full(), 0u);
+  EXPECT_EQ(t.hours_until_due(s), 7u * 24u);
+}
+
+TEST_F(GivEnergyLvTopUpTest, ScheduleStartsAfterSevenDays) {
+  tick(false, false);
+  EXPECT_EQ(run_until(7 * DAY_MS - SECOND_MS), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(t.hours_since_full(), 7u * 24u - 1u);
+  EXPECT_EQ(t.hours_until_due(s), 1u);
+  EXPECT_FALSE(raised(EVENT_TOPUP_START));
+
+  EXPECT_EQ(run_until(7 * DAY_MS), 568);
+  EXPECT_EQ(t.state(), TopUpState::Charging);
+  EXPECT_EQ(t.reason(), TopUpReason::Schedule);
+  EXPECT_TRUE(raised(EVENT_TOPUP_START));
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+  EXPECT_EQ(t.hours_until_due(s), 0u);
+
+  // Raised once, then cleared, as the balancing start event is.
+  run_until(now_ + SECOND_MS);
+  EXPECT_FALSE(raised(EVENT_TOPUP_START));
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+}
+
+TEST_F(GivEnergyLvTopUpTest, SunnyDayFullRestartsTheCounter) {
+  tick(false, false);
+  run_until(5 * DAY_MS, false, false, REST_DV, MINUTE_MS);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(true, false), 560);  // full by itself on day 5: no top-up, the counter restarts
+  EXPECT_EQ(t.hours_since_full(), 0u);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+
+  EXPECT_EQ(run_until(12 * DAY_MS - MINUTE_MS, false, false, REST_DV, MINUTE_MS), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(run_until(12 * DAY_MS + MINUTE_MS, false, false, REST_DV, MINUTE_MS), 568);
+  EXPECT_EQ(t.state(), TopUpState::Charging);
+}
+
+TEST_F(GivEnergyLvTopUpTest, BatteryRequestStartsATopUp) {
+  tick(false, false);
+  run_until(DAY_MS, false, false, REST_DV, MINUTE_MS);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, true), 568);
+  EXPECT_EQ(t.state(), TopUpState::Charging);
+  EXPECT_EQ(t.reason(), TopUpReason::BatteryRequest);
+  EXPECT_TRUE(raised(EVENT_TOPUP_START));
+}
+
+TEST_F(GivEnergyLvTopUpTest, RequestAlreadySetAtStartCounts) {
+  // The bridge may boot while the battery is already asking.
+  EXPECT_EQ(tick(false, true), 568);
+  EXPECT_EQ(t.reason(), TopUpReason::BatteryRequest);
+}
+
+TEST_F(GivEnergyLvTopUpTest, HoldsThirtyMinutesAtFullThenDrops) {
+  tick(false, true);
+  run_until(2 * HOUR_MS, false, true);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(true, true), 568);
+  EXPECT_EQ(t.state(), TopUpState::Holding);
+  EXPECT_EQ(t.hours_since_full(), 0u);
+
+  // full may come and go during the hold; the hold is timed from the first sight of it.
+  EXPECT_EQ(run_until(now_ + 30 * MINUTE_MS - SECOND_MS, false, true), 568);
+  EXPECT_EQ(t.state(), TopUpState::Holding);
+  EXPECT_FALSE(raised(EVENT_TOPUP_END));
+
+  // The battery still asks after the hold: that is not a new request.
+  EXPECT_EQ(run_until(now_ + SECOND_MS, false, true), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(t.reason(), TopUpReason::None);
+  EXPECT_TRUE(raised(EVENT_TOPUP_END));
+  EXPECT_FALSE(raised(EVENT_TOPUP_TIMEOUT));
+  run_until(now_ + DAY_MS, false, true, REST_DV, MINUTE_MS);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_FALSE(raised(EVENT_TOPUP_END));
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+
+  // A new rise of the request starts the next one.
+  now_ += SECOND_MS;
+  tick(false, false);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, true), 568);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 2);
+}
+
+TEST_F(GivEnergyLvTopUpTest, CappedBelowTheAlarm) {
+  s.topup_dV = 580;
+  EXPECT_EQ(givenergy_lv::topup_cap_dV(3020), 569);
+  EXPECT_EQ(givenergy_lv::topup_cap_dV(3021), 569);
+  EXPECT_EQ(givenergy_lv::topup_cap_dV(3022), 574);
+  EXPECT_EQ(givenergy_lv::topup_cap_dV(3030), 574);
+  EXPECT_EQ(tick(false, true, REST_DV, 3020), 569);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, true, REST_DV, 3022), 574);
+}
+
+TEST_F(GivEnergyLvTopUpTest, TimeLimitWithZeroChargeLimit) {
+  tick(false, true);
+  EXPECT_EQ(run_until(6 * HOUR_MS - SECOND_MS, false, true), 568);
+  EXPECT_EQ(t.state(), TopUpState::Charging);
+  EXPECT_EQ(run_until(6 * HOUR_MS, false, true), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_TRUE(raised(EVENT_TOPUP_TIMEOUT));
+  EXPECT_FALSE(raised(EVENT_TOPUP_END));
+
+  // The request is still set: nothing new for 24 hours.
+  EXPECT_EQ(run_until(30 * HOUR_MS - SECOND_MS, false, true), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+
+  // Then it is tried again, and the warning clears.
+  EXPECT_EQ(run_until(30 * HOUR_MS, false, true), 568);
+  EXPECT_EQ(t.state(), TopUpState::Charging);
+  EXPECT_EQ(t.reason(), TopUpReason::BatteryRequest);
+  EXPECT_FALSE(raised(EVENT_TOPUP_TIMEOUT));
+}
+
+TEST_F(GivEnergyLvTopUpTest, ScheduleAlsoWaitsADayAfterATimeout) {
+  tick(false, false);
+  run_until(7 * DAY_MS, false, false, REST_DV, MINUTE_MS);
+  ASSERT_EQ(t.state(), TopUpState::Charging);
+  run_until(7 * DAY_MS + 6 * HOUR_MS, false, false, REST_DV, MINUTE_MS);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_TRUE(raised(EVENT_TOPUP_TIMEOUT));
+  EXPECT_EQ(run_until(8 * DAY_MS + 6 * HOUR_MS - MINUTE_MS, false, false, REST_DV, MINUTE_MS), 560);
+  EXPECT_EQ(run_until(8 * DAY_MS + 6 * HOUR_MS, false, false, REST_DV, MINUTE_MS), 568);
+  EXPECT_EQ(t.reason(), TopUpReason::Schedule);
+}
+
+TEST_F(GivEnergyLvTopUpTest, FullAfterATimeoutClearsTheWarning) {
+  tick(false, true);
+  run_until(6 * HOUR_MS, false, true, REST_DV, MINUTE_MS);
+  ASSERT_TRUE(raised(EVENT_TOPUP_TIMEOUT));
+  now_ += SECOND_MS;
+  tick(true, false);
+  EXPECT_FALSE(raised(EVENT_TOPUP_TIMEOUT));
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+}
+
+TEST_F(GivEnergyLvTopUpTest, EveryDaysZeroDisablesTheSchedule) {
+  s.every_days = 0;
+  tick(false, false);
+  EXPECT_EQ(run_until(30 * DAY_MS, false, false, REST_DV, MINUTE_MS), 560);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_FALSE(raised(EVENT_TOPUP_START));
+  EXPECT_EQ(t.hours_since_full(), 30u * 24u);
+}
+
+TEST_F(GivEnergyLvTopUpTest, WorksAcrossMillisWrap) {
+  // millis() on the board is 32 bits wide. The host's unsigned long is 64 bits, so the times are
+  // folded to 32 bits here, as the board would see them.
+  const uint32_t start = 0xFFFFFFFFu - 5 * 60 * 1000u;
+  int starts = 0;
+  TopUpState previous = TopUpState::Idle;
+  for (unsigned long elapsed = 0; elapsed <= 8 * DAY_MS; elapsed += SECOND_MS) {
+    const unsigned long board_ms = static_cast<uint32_t>(start + elapsed);
+    t.tick(board_ms, false, false, FW, REST_DV, s);
+    if (t.state() == TopUpState::Charging && previous == TopUpState::Idle) {
+      starts++;
+      EXPECT_EQ(elapsed, 7 * DAY_MS);
+    }
+    previous = t.state();
+  }
+  EXPECT_EQ(starts, 1);
+}
+
+// After the hold the pack is at 56.6 V, above the daily 56.0 V. The safety layer would raise an
+// over-voltage event and stop the charge if the voltage sent fell below the pack's, so it steps
+// down with the pack and never goes up again.
+TEST_F(GivEnergyLvTopUpTest, StepsDownWithThePackAfterATopUp) {
+  complete_topup(566);
+  EXPECT_EQ(last_, 567);
+
+  uint16_t pack = 566, previous = last_;
+  bool reached_daily = false;
+  for (int step = 1; pack > 540; step++) {
+    now_ += 10 * SECOND_MS;
+    if (step % 6 == 0) {
+      pack--;  // settles by 0.1 V a minute
+    }
+    const uint16_t v = tick(false, false, pack);
+    EXPECT_GT(v, pack);
+    EXPECT_LE(v, previous);
+    EXPECT_GE(v, 560);
+    if (v == 560 && !reached_daily) {
+      reached_daily = true;
+      EXPECT_LT(pack, 560);  // 56.0 V only once the pack has settled below it
+    }
+    previous = v;
+  }
+  EXPECT_TRUE(reached_daily);
+  EXPECT_EQ(last_, 560);
+}
+
+TEST_F(GivEnergyLvTopUpTest, StepDownSurvivesASunnySpell) {
+  complete_topup(566);
+  uint16_t pack = 566, previous = last_;
+  for (int minute = 0; minute < 120; minute++) {
+    now_ += MINUTE_MS;
+    if (minute < 3 || (minute >= 10 && minute < 60)) {
+      pack--;  // settling
+    } else if (minute < 10) {
+      // A sunny spell: the inverter charges, and holds the pack no higher than the voltage sent.
+      pack = std::min<uint16_t>(pack + 2, previous);
+    }
+    const uint16_t v = tick(false, false, pack);
+    EXPECT_GE(v, pack);
+    EXPECT_LE(v, previous);
+    EXPECT_GE(v, 560);
+    previous = v;
+  }
+  EXPECT_EQ(last_, 560);
+}
+
+TEST_F(GivEnergyLvTopUpTest, NewTopUpMayRaiseTheVoltageMidStepDown) {
+  complete_topup(566);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, 564), 565);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, true, 564), 568);  // only a start goes up
+}
+
+TEST(GivEnergyLvTopUpFull, FullFromTheAlarmOrAPackLatch) {
+  givenergy_lv::PackState packs[3]{};
+  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
+  EXPECT_TRUE(givenergy_lv::battery_full(0x0004, packs, 3));  // HR20 bit 2
+  EXPECT_FALSE(givenergy_lv::battery_full(0x0008, packs, 3));
+
+  packs[1].present = true;
+  packs[1].complete = true;
+  packs[1].snap.full_capacity_cAh = 14766;
+  packs[1].snap.remaining_cAh = 14765;
+  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
+  packs[1].snap.remaining_cAh = 14766;
+  EXPECT_TRUE(givenergy_lv::battery_full(0, packs, 3));
+
+  // A pack not fully read, or with no capacity, does not count.
+  packs[1].complete = false;
+  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
+  packs[1].complete = true;
+  packs[1].present = false;
+  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
+  packs[2].present = true;
+  packs[2].complete = true;
+  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));  // 0 >= 0 but no capacity
+}
+
+TEST(GivEnergyLvTopUpFull, RequestOnlyFromFirmware3018) {
+  EXPECT_FALSE(givenergy_lv::battery_requests_full(0x0001, 3017));
+  EXPECT_TRUE(givenergy_lv::battery_requests_full(0x0001, 3018));
+  EXPECT_TRUE(givenergy_lv::battery_requests_full(0x0003, 3022));
+  EXPECT_FALSE(givenergy_lv::battery_requests_full(0x0002, 3022));
+}
+
+TEST_F(GivEnergyLvTopUpTest, EventsFollowTheBatteryNumber) {
+  t.tick(0, false, true, FW, REST_DV, s, 2);
+  EXPECT_EQ(state_of(EVENT_TOPUP_START_BAT2), EVENT_STATE_ACTIVE);
+  EXPECT_EQ(state_of(EVENT_TOPUP_START), EVENT_STATE_INACTIVE);
+}

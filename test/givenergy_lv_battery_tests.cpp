@@ -76,6 +76,8 @@ Snapshot pack_snapshot() {
 class FakeBattery {
  public:
   bool answering = true;
+  // HR15 as the battery sends it. The encoder always sends 0 there, so it is patched in.
+  uint16_t hr15 = 0;
   Snapshot holding = holding_snapshot();
   Snapshot pack = pack_snapshot();
 
@@ -103,6 +105,11 @@ class FakeBattery {
       }
       std::vector<uint8_t> frame(reply, reply + len);
       frame[0] = device;
+      const uint16_t start = (req[2] << 8) | req[3];
+      if (holding_read && start <= 15 && 3 + (15 - start) * 2 + 1 < len - 2) {
+        frame[3 + (15 - start) * 2] = hr15 >> 8;
+        frame[3 + (15 - start) * 2 + 1] = hr15 & 0xFF;
+      }
       fix_crc(frame);
       line_.emplace_back(now + 60, std::string(frame.begin(), frame.end()));
     }
@@ -270,4 +277,42 @@ TEST_F(GivEnergyLvBatteryTest, FailedRs485BeginLeavesSerial2Alone) {
   run(battery, fake, 10000);
   EXPECT_TRUE(Serial2.tx_buffer.empty());
   EXPECT_FALSE(datalayer.system.status.battery_allows_contactor_closing);
+}
+
+TEST_F(GivEnergyLvBatteryTest, ChargeVoltageComesFromTheTopUp) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run(battery, fake, 10000);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 560);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Idle);
+  EXPECT_FALSE(battery.topup_requested());
+  EXPECT_EQ(battery.topup_hours_until_due(), 7u * 24u);
+
+  // The battery asks for a full charge (HR15 bit 0).
+  fake.hr15 = 0x0001;
+  run(battery, fake, 5000);
+  EXPECT_TRUE(battery.topup_requested());
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  EXPECT_EQ(battery.topup_reason(), givenergy_lv::TopUpReason::BatteryRequest);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 568);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+
+  // The pack's remaining capacity reaches its full capacity: the latch counts as full.
+  fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+  run(battery, fake, 5000);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
+  EXPECT_EQ(battery.topup_hours_since_full(), 0u);
+}
+
+TEST_F(GivEnergyLvBatteryTest, OverVoltageAlarmCountsAsFull) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.hr15 = 0x0001;
+  run(battery, fake, 5000);
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  fake.holding.alarms = 0x0004;
+  run(battery, fake, 5000);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
 }
