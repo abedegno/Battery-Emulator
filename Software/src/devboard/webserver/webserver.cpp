@@ -8,7 +8,8 @@
 #include "../../battery/BATTERIES.h"
 #include "../../battery/BYD-ATTO-3-BALANCE-HTML.h"
 #include "../../battery/Battery.h"
-#ifndef SMALL_FLASH_DEVICE  // Chargers are left out of the small flash devices
+#ifndef SMALL_FLASH_DEVICE  // Chargers and the GivEnergy LV battery are left out of the small flash devices
+#include "../../battery/GIVENERGY-LV-SETTINGS.h"
 #include "../../charger/CHARGERS.h"
 #endif  // SMALL_FLASH_DEVICE
 #include "../../communication/can/comm_can.h"
@@ -745,6 +746,11 @@ void init_webserver() {
           return;
         }
 
+#ifndef SMALL_FLASH_DEVICE
+        givenergy_lv::TopUpSettings newTopUp;
+        bool saveTopUp = false;
+#endif  // SMALL_FLASH_DEVICE
+
         // Each battery needs a CAN interface of its own. Inverters, shunts and chargers
         // may share a bus with a battery, so only battery interfaces are compared here.
         // The fake battery sends nothing on the bus, so it is free to share any interface.
@@ -788,6 +794,37 @@ void init_webserver() {
               }
             }
           }
+
+#ifndef SMALL_FLASH_DEVICE
+          // The GivEnergy LV battery and an RS485 inverter would both need the one RS485 port.
+          auto inverterType = static_cast<InverterProtocolType>(
+              paramUInt("inverter", settings.getUInt("INVTYPE", (int)InverterProtocolType::None)));
+          const char* pairingError = givenergy_lv::rs485_pairing_error(batteryType, inverterType);
+          if (pairingError != nullptr) {
+            request->send(400, "text/plain", pairingError);
+            return;
+          }
+
+          // The GivEnergy LV battery's top-up settings, checked only while that battery is chosen.
+          // Out of range values refuse the whole save, so every setting keeps its old value.
+          if (batteryType == BatteryType::GivEnergyLv) {
+            auto daily = request->getParam(givenergy_lv::KEY_DAILY_DV, true);
+            auto topup = request->getParam(givenergy_lv::KEY_TOPUP_DV, true);
+            auto days = request->getParam(givenergy_lv::KEY_EVERY_DAYS, true);
+            auto hold = request->getParam(givenergy_lv::KEY_HOLD_MIN, true);
+            auto limit = request->getParam(givenergy_lv::KEY_LIMIT_H, true);
+            if (daily && topup && days && hold && limit) {
+              const char* error = givenergy_lv::parse_topup_settings(daily->value().c_str(), topup->value().c_str(),
+                                                                     days->value().c_str(), hold->value().c_str(),
+                                                                     limit->value().c_str(), newTopUp);
+              if (error != nullptr) {
+                request->send(400, "text/plain", error);
+                return;
+              }
+              saveTopUp = true;
+            }
+          }
+#endif  // SMALL_FLASH_DEVICE
         }
 
         int numParams = request->params();
@@ -929,6 +966,14 @@ void init_webserver() {
         }
 
 #ifndef SMALL_FLASH_DEVICE
+        if (saveTopUp) {
+          settings.saveUInt(givenergy_lv::KEY_DAILY_DV, newTopUp.daily_dV);
+          settings.saveUInt(givenergy_lv::KEY_TOPUP_DV, newTopUp.topup_dV);
+          settings.saveUInt(givenergy_lv::KEY_EVERY_DAYS, newTopUp.every_days);
+          settings.saveUInt(givenergy_lv::KEY_HOLD_MIN, newTopUp.hold_min);
+          settings.saveUInt(givenergy_lv::KEY_LIMIT_H, newTopUp.limit_h);
+        }
+
         // The QNHCK2-16's automatic calibration is on unless switched off, and only the off
         // state is stored: switching it back on removes the key rather than storing true.
         auto qnhAutoCalParam = request->getParam("QNHAUTOCAL", true);

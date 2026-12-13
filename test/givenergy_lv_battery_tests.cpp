@@ -130,10 +130,12 @@ class GivEnergyLvBatteryTest : public ::testing::Test {
     Serial2.tx_buffer.clear();
     now_ = 1000;
     set_millis64(now_);
+    user_selected_givenergy_lv_topup = givenergy_lv::TopUpSettings();
   }
   void TearDown() override {
     Serial2.rx_buffer.clear();
     Serial2.tx_buffer.clear();
+    user_selected_givenergy_lv_topup = givenergy_lv::TopUpSettings();
   }
 
   // Runs the battery and the fake battery for ms milliseconds, as the main loop would: transmit and
@@ -303,6 +305,23 @@ TEST_F(GivEnergyLvBatteryTest, ChargeVoltageComesFromTheTopUp) {
   run(battery, fake, 5000);
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
   EXPECT_EQ(battery.topup_hours_since_full(), 0u);
+}
+
+TEST_F(GivEnergyLvBatteryTest, ChargeVoltageFollowsTheUserSettings) {
+  user_selected_givenergy_lv_topup.daily_dV = 552;
+  user_selected_givenergy_lv_topup.topup_dV = 565;
+  user_selected_givenergy_lv_topup.every_days = 3;
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run(battery, fake, 10000);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 552);
+  EXPECT_EQ(battery.topup_hours_until_due(), 3u * 24u);
+
+  fake.hr15 = 0x0001;
+  run(battery, fake, 5000);
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 565);
 }
 
 TEST_F(GivEnergyLvBatteryTest, OverVoltageAlarmCountsAsFull) {

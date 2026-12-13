@@ -5,6 +5,7 @@
 
 #include "GIVENERGY-LV-MAPPING.h"
 #include "GIVENERGY-LV-POLLER.h"
+#include "GIVENERGY-LV-SETTINGS.h"
 #include "GIVENERGY-LV-TOPUP.h"
 #include "RS485Battery.h"
 
@@ -23,7 +24,7 @@ class GivEnergyLvBattery : public RS485Battery {
   givenergy_lv::TopUpState topup_state() const { return topup.state(); }
   givenergy_lv::TopUpReason topup_reason() const { return topup.reason(); }
   uint32_t topup_hours_since_full() const { return topup.hours_since_full(); }
-  uint32_t topup_hours_until_due() const { return topup.hours_until_due(topup_settings); }
+  uint32_t topup_hours_until_due() const { return topup.hours_until_due(user_selected_givenergy_lv_topup); }
   // True while the battery asks for a full charge (HR15 bit 0, from firmware 3018).
   bool topup_requested() const { return topup_request; }
 
@@ -38,10 +39,9 @@ class GivEnergyLvBattery : public RS485Battery {
   static constexpr uint16_t MAX_CELL_DEVIATION_MV = 500;
 
   givenergy_lv::Poller poller;
-  // The charge voltage comes from the top-up controller. The defaults for now; Task 6 makes the
-  // settings configurable.
+  // The charge voltage comes from the top-up controller, with the settings in
+  // user_selected_givenergy_lv_topup, read each second.
   givenergy_lv::TopUp topup;
-  givenergy_lv::TopUpSettings topup_settings;
   bool topup_request = false;
   // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
