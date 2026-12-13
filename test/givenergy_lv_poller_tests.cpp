@@ -432,4 +432,20 @@ TEST(GivEnergyLvPoller, BatteryBootIsTolerated) {
   EXPECT_EQ(sim.poller.holding().soc_pct, 97);
 }
 
+TEST(GivEnergyLvPoller, PacksAreFoundSoonAfterBatteryBoot) {
+  Sim sim;
+  sim.silent_until_us = 14000 * 1000ull;
+  sim.run_ms(14000);
+  ASSERT_EQ(sim.poller.pack_count(), 0);
+  // Run until the first good holding reply, then give the scan a few seconds.
+  while (sim.poller.holding_good_ms() == 0 && sim.t_ms() < 20000) {
+    sim.step();
+  }
+  ASSERT_NE(sim.poller.holding_good_ms(), 0u);
+  sim.run_ms(3000);
+  EXPECT_EQ(sim.poller.pack_count(), 1);
+  EXPECT_TRUE(sim.poller.pack(1).present);
+  EXPECT_EQ(sim.poller.pack(1).snap.cycles, 740);
+}
+
 }  // namespace

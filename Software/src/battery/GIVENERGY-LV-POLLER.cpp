@@ -145,6 +145,12 @@ void Poller::take_reply(unsigned long now_ms) {
   if (kind_ == Kind::Holding) {
     if (decode_holding(rx_, rx_len_, holding_)) {
       holding_good_ms_ = now_ms != 0 ? now_ms : 1;  // 0 means no good reply yet
+      // The battery answers but no pack is known, for example after it has booted. Look for packs
+      // now rather than at the next periodic scan.
+      if (scan_next_ == 0 && pack_count() == 0) {
+        scan_started_ms_ = now_ms;
+        scan_next_ = 1;
+      }
     }
     return;
   }
