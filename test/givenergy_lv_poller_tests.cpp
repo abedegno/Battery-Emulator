@@ -1,0 +1,435 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <random>
+#include <vector>
+
+#include "../Software/src/battery/GIVENERGY-LV-POLLER.h"
+
+// Tests for the read-only poller that talks to a real GivEnergy LV battery. A fake battery built
+// from build_reply answers on a simulated RS485 line: the reply starts 38 ms after the request has
+// gone out, and each byte takes 1.0417 ms at 9600 baud.
+
+namespace {
+
+using givenergy_lv::Poller;
+using givenergy_lv::Snapshot;
+
+constexpr uint64_t BYTE_US = 1042;
+constexpr uint64_t REPLY_DELAY_US = 38000;
+
+std::vector<uint8_t> with_crc(std::vector<uint8_t> frame) {
+  const uint16_t crc = givenergy_lv::crc16(frame.data(), frame.size());
+  frame.push_back(crc & 0xFF);
+  frame.push_back(crc >> 8);
+  return frame;
+}
+
+void fix_crc(std::vector<uint8_t>& frame) {
+  frame.resize(frame.size() - 2);
+  frame = with_crc(frame);
+}
+
+// A realistic pack. The serial is a placeholder in lower case.
+Snapshot pack_snapshot(uint16_t cycles, uint16_t first_cell_mV) {
+  Snapshot s{};
+  std::strcpy(s.serial, "pack000001");
+  s.firmware = 3020;
+  s.capacity_Ah = 160;
+  s.clock_hash = 0x3448A151;
+  s.status = 0x00CF;
+  s.soc_pct = 97;
+  s.voltage_cV = 5617;
+  s.current_cA = -11;
+  s.temperature_C = 26;
+  s.limit_cA = 9000;
+  s.charge_limit_cA = 320;
+  s.discharge_limit_cA = 8000;
+  const int16_t sensors[5] = {260, 253, 253, 260, 259};
+  std::memcpy(s.sensor_temps_dC, sensors, sizeof(sensors));
+  s.cell_count = 16;
+  s.cycles = cycles;
+  s.pack_voltage_mV = 56224;
+  s.cell_sum_mV = 56155;
+  s.current_mA = -105;
+  s.full_capacity_cAh = 14766;
+  s.design_capacity_cAh = 16000;
+  s.remaining_cAh = 14256;
+  s.block2_soc_pct = 97;
+  s.block2_word28 = 0x0610;
+  for (int i = 0; i < 16; i++) {
+    s.cells_mV[i] = 3510;
+  }
+  s.cells_mV[0] = first_cell_mV;
+  s.temp_max_dC = 260;
+  s.temp_min_dC = 253;
+  s.cell_max_mV = 3520;
+  s.cell_min_mV = 3472;
+  return s;
+}
+
+enum class Slot { Pack, Empty, Silent };
+
+struct Request {
+  uint64_t t_ms;  // relative to the start of the simulation
+  std::vector<uint8_t> bytes;
+  uint64_t last_byte_ms;  // when the poller last received a byte before this request
+};
+
+// The simulated line: the poller and a fake battery stack.
+struct Sim {
+  Poller poller;
+  unsigned long base_ms = 0;
+  uint64_t now_us = 0;
+  uint64_t step_us = 1000;  // how often the main loop runs
+  Slot slots[6] = {Slot::Silent, Slot::Pack, Slot::Empty, Slot::Empty, Slot::Empty, Slot::Empty};
+  Snapshot snaps[6] = {};
+  uint64_t silent_until_us = 0;
+  std::deque<std::pair<uint64_t, uint8_t>> line;  // bytes on their way to the poller
+  std::vector<Request> sent;
+  uint64_t last_byte_ms = 0;  // when the poller last received a byte
+  bool overlap = false;       // a request went out while a reply was still on the line
+  // Optional fault applied to a reply before it goes out.
+  std::function<void(const std::vector<uint8_t>& request, std::vector<uint8_t>& reply)> mangle;
+
+  Sim() {
+    for (auto& s : snaps) {
+      s = pack_snapshot(740, 3517);
+    }
+  }
+
+  // millis() is 32 bits on the ESP32, so the simulated clock wraps there too.
+  unsigned long now_ms() const { return static_cast<uint32_t>(base_ms + now_us / 1000); }
+  uint64_t t_ms() const { return now_us / 1000; }
+
+  std::vector<uint8_t> answer(const std::vector<uint8_t>& request) {
+    const uint8_t device = request[0];
+    if (device < 1 || device > 5 || now_us < silent_until_us || slots[device] == Slot::Silent) {
+      return {};
+    }
+    // build_reply answers as device 1 for the pack and as an empty slot for any other device.
+    std::vector<uint8_t> req = request;
+    req[0] = slots[device] == Slot::Pack ? 1 : 2;
+    fix_crc(req);
+    uint8_t out[givenergy_lv::MAX_REPLY_LEN];
+    const size_t len = givenergy_lv::build_reply(req.data(), snaps[device], out);
+    std::vector<uint8_t> reply(out, out + len);
+    if (!reply.empty()) {
+      reply[0] = device;
+      fix_crc(reply);
+    }
+    return reply;
+  }
+
+  // Puts bytes on the line, one every byte time, the first at start_us.
+  void put(const std::vector<uint8_t>& bytes, uint64_t start_us, uint64_t spacing_us = BYTE_US) {
+    for (size_t i = 0; i < bytes.size(); i++) {
+      line.emplace_back(start_us + (i + 1) * spacing_us, bytes[i]);
+    }
+    if (!std::is_sorted(line.begin(), line.end(), [](const auto& a, const auto& b) { return a.first < b.first; })) {
+      std::stable_sort(line.begin(), line.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+  }
+
+  void step() {
+    now_us += step_us;
+    uint8_t arrived[64];
+    size_t count = 0;
+    while (!line.empty() && line.front().first <= now_us) {
+      last_byte_ms = t_ms();
+      arrived[count++] = line.front().second;
+      line.pop_front();
+      if (count == sizeof(arrived) || line.empty() || line.front().first > now_us) {
+        poller.on_bytes(arrived, count, now_ms());
+        count = 0;
+      }
+    }
+    uint8_t out[16];
+    const size_t n = poller.next_request(now_ms(), out);
+    if (n == 0) {
+      return;
+    }
+    std::vector<uint8_t> request(out, out + n);
+    sent.push_back({t_ms(), request, last_byte_ms});
+    if (!line.empty()) {
+      overlap = true;
+      line.clear();  // the battery cuts its reply
+    }
+    std::vector<uint8_t> reply = answer(request);
+    if (mangle) {
+      mangle(request, reply);
+    }
+    put(reply, now_us + n * BYTE_US + REPLY_DELAY_US);
+  }
+
+  void run_ms(uint64_t ms) {
+    const uint64_t end_us = now_us + ms * 1000;
+    while (now_us < end_us) {
+      step();
+    }
+  }
+
+  std::vector<Request> requests(uint8_t function) const {
+    std::vector<Request> out;
+    for (const auto& r : sent) {
+      if (r.bytes[1] == function) {
+        out.push_back(r);
+      }
+    }
+    return out;
+  }
+};
+
+TEST(GivEnergyLvPoller, PollsHoldingEveryTwoSeconds) {
+  Sim sim;
+  sim.run_ms(60000);
+  const auto fc3 = sim.requests(3);
+  ASSERT_EQ(fc3.size(), 30u);
+  for (size_t i = 0; i < fc3.size(); i++) {
+    EXPECT_EQ(fc3[i].bytes, with_crc({0x01, 0x03, 0x00, 0x00, 0x00, 0x1C}));
+    if (i > 0) {
+      EXPECT_EQ(fc3[i].t_ms - fc3[i - 1].t_ms, givenergy_lv::HOLDING_PERIOD_MS);
+    }
+  }
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+  EXPECT_NE(sim.poller.holding_good_ms(), 0u);
+  EXPECT_EQ(sim.poller.holding().soc_pct, 97);
+  EXPECT_EQ(sim.poller.holding().charge_limit_cA, 320);
+}
+
+TEST(GivEnergyLvPoller, NeverTwoRequestsInFlight) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  sim.slots[4] = Slot::Silent;
+  // Every fifth reply is cut short, so the poller has to wait for the timeout.
+  int n = 0;
+  sim.mangle = [&n](const std::vector<uint8_t>&, std::vector<uint8_t>& reply) {
+    if (++n % 5 == 0 && reply.size() > 10) {
+      reply.resize(10);
+    }
+  };
+  sim.run_ms(10 * 60 * 1000);
+  EXPECT_FALSE(sim.overlap);
+  // After a reply that was cut short, the next request waits for the timeout and the silence.
+  for (size_t i = 1; i < sim.sent.size(); i++) {
+    const uint64_t gap = sim.sent[i].t_ms - sim.sent[i - 1].t_ms;
+    EXPECT_GE(gap, 90u);  // long enough for any whole reply to arrive
+  }
+  EXPECT_GT(sim.poller.good_replies(), 1000u);
+}
+
+TEST(GivEnergyLvPoller, OnlyReadsEverLeave) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  std::mt19937 rng(12345);
+  sim.mangle = [&rng](const std::vector<uint8_t>& request, std::vector<uint8_t>& reply) {
+    switch (rng() % 12) {
+      case 0:
+        reply.clear();
+        break;
+      case 1:
+        if (!reply.empty()) {
+          reply[rng() % reply.size()] ^= 1 << (rng() % 8);
+        }
+        break;
+      case 2:
+        if (reply.size() > 3) {
+          reply.resize(rng() % reply.size());
+        }
+        break;
+      case 3:
+        reply = with_crc({request[0], static_cast<uint8_t>(request[1] | 0x80), 0x04});
+        break;
+      case 4:
+        for (int i = 0; i < 20; i++) {
+          reply.push_back(rng() & 0xFF);
+        }
+        break;
+      default:
+        break;
+    }
+  };
+  sim.step_us = 10000;  // a slow main loop, which also keeps this test quick
+  sim.run_ms(24ull * 3600 * 1000);
+  ASSERT_GT(sim.sent.size(), 100000u);
+  for (const auto& r : sim.sent) {
+    ASSERT_EQ(r.bytes.size(), givenergy_lv::REQUEST_LEN);
+    ASSERT_TRUE(r.bytes[1] == 3 || r.bytes[1] == 4);
+    ASSERT_EQ(givenergy_lv::crc16(r.bytes.data(), 6), r.bytes[6] | r.bytes[7] << 8);
+  }
+  EXPECT_FALSE(sim.overlap);
+  EXPECT_GT(sim.poller.good_replies(), 100000u);
+  EXPECT_GT(sim.poller.bad_replies(), 10000u);
+}
+
+TEST(GivEnergyLvPoller, FindsTwoPacksAndReadsTheirBlocks) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  sim.snaps[1] = pack_snapshot(740, 3517);
+  sim.snaps[2] = pack_snapshot(512, 3333);
+  sim.run_ms(10000);
+  EXPECT_EQ(sim.poller.pack_count(), 2);
+  EXPECT_TRUE(sim.poller.pack(1).present);
+  EXPECT_TRUE(sim.poller.pack(2).present);
+  for (uint8_t d = 3; d <= 5; d++) {
+    EXPECT_FALSE(sim.poller.pack(d).present);
+  }
+  EXPECT_EQ(sim.poller.pack(1).snap.cycles, 740);
+  EXPECT_EQ(sim.poller.pack(2).snap.cycles, 512);
+  EXPECT_EQ(sim.poller.pack(1).snap.cells_mV[0], 3517);
+  EXPECT_EQ(sim.poller.pack(2).snap.cells_mV[0], 3333);
+  EXPECT_EQ(sim.poller.pack(2).snap.sensor_temps_dC[0], 260);
+  EXPECT_EQ(sim.poller.pack(2).snap.full_capacity_cAh, 14766u);
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+  // Every device was scanned for block 1 at the start.
+  int scanned[6] = {};
+  for (const auto& r : sim.requests(4)) {
+    if (r.bytes[3] == givenergy_lv::BLOCK1_START && r.t_ms < 3000) {
+      scanned[r.bytes[0]]++;
+    }
+  }
+  for (int d = 1; d <= 5; d++) {
+    EXPECT_GE(scanned[d], 1) << "device " << d;
+  }
+  // Empty slots are not read beyond the scan.
+  for (const auto& r : sim.requests(4)) {
+    if (r.bytes[0] >= 3) {
+      EXPECT_EQ(r.bytes[3], givenergy_lv::BLOCK1_START);
+    }
+  }
+}
+
+TEST(GivEnergyLvPoller, PackThatVanishesIsDropped) {
+  for (Slot gone : {Slot::Empty, Slot::Silent}) {
+    Sim sim;
+    sim.slots[2] = Slot::Pack;
+    sim.run_ms(10000);
+    ASSERT_EQ(sim.poller.pack_count(), 2);
+    sim.slots[2] = gone;
+    sim.run_ms(givenergy_lv::SCAN_PERIOD_MS + givenergy_lv::PACK_STALE_MS);
+    EXPECT_FALSE(sim.poller.pack(2).present);
+    EXPECT_EQ(sim.poller.pack_count(), 1);
+    EXPECT_TRUE(sim.poller.pack(1).present);
+  }
+}
+
+TEST(GivEnergyLvPoller, TimeoutThenSilence) {
+  Sim sim;
+  for (auto& s : sim.slots) {
+    s = Slot::Silent;
+  }
+  sim.run_ms(20000);
+  ASSERT_GT(sim.sent.size(), 10u);
+  EXPECT_EQ(sim.sent[0].t_ms, 1u);
+  EXPECT_EQ(sim.sent[1].t_ms - sim.sent[0].t_ms, givenergy_lv::REPLY_TIMEOUT_MS + givenergy_lv::SILENCE_AFTER_ERROR_MS);
+  for (size_t i = 1; i < sim.sent.size(); i++) {
+    EXPECT_GE(sim.sent[i].t_ms - sim.sent[i - 1].t_ms,
+              givenergy_lv::REPLY_TIMEOUT_MS + givenergy_lv::SILENCE_AFTER_ERROR_MS);
+  }
+  EXPECT_EQ(sim.poller.good_replies(), 0u);
+  // The last request may still be waiting for its timeout.
+  EXPECT_GE(sim.poller.bad_replies(), sim.sent.size() - 1);
+  EXPECT_LE(sim.poller.bad_replies(), sim.sent.size());
+  EXPECT_EQ(sim.poller.holding_good_ms(), 0u);
+  EXPECT_EQ(sim.poller.pack_count(), 0);
+}
+
+TEST(GivEnergyLvPoller, BadFrameThenSilence) {
+  using Fault = std::function<void(std::vector<uint8_t>&)>;
+  const Fault faults[] = {
+      [](std::vector<uint8_t>& r) { r = with_crc({0x01, 0x83, 0x04}); },
+      [](std::vector<uint8_t>& r) {
+        r[0] = 2;
+        fix_crc(r);
+      },
+      [](std::vector<uint8_t>& r) {
+        r[1] = 4;
+        fix_crc(r);
+      },
+      [](std::vector<uint8_t>& r) { r.back() ^= 0x55; },
+  };
+  for (size_t f = 0; f < 4; f++) {
+    Sim sim;
+    const Fault fault = faults[f];
+    // The first holding reply is broken, and some noise follows it for 200 ms.
+    sim.mangle = [&sim, fault](const std::vector<uint8_t>& request, std::vector<uint8_t>& reply) {
+      if (request[1] == 3 && sim.sent.size() == 1) {
+        fault(reply);
+        const uint64_t end_us = sim.now_us + 8 * BYTE_US + REPLY_DELAY_US + reply.size() * BYTE_US;
+        sim.put(std::vector<uint8_t>(20, 0x00), end_us, 10000);
+      }
+    };
+    sim.run_ms(1000);
+    ASSERT_GE(sim.sent.size(), 2u) << "fault " << f;
+    EXPECT_EQ(sim.poller.bad_replies(), 1u) << "fault " << f;
+    EXPECT_EQ(sim.poller.holding_good_ms(), 0u) << "fault " << f;
+    EXPECT_EQ(sim.poller.holding().soc_pct, 0) << "fault " << f;
+    // The last noise byte came at about 300 ms. Nothing goes out until 125 ms after it.
+    EXPECT_GT(sim.sent[1].last_byte_ms, 250u) << "fault " << f;
+    EXPECT_EQ(sim.sent[1].t_ms, sim.sent[1].last_byte_ms + givenergy_lv::SILENCE_AFTER_ERROR_MS) << "fault " << f;
+  }
+}
+
+TEST(GivEnergyLvPoller, GarbageBetweenFramesIsIgnored) {
+  Sim sim;
+  sim.run_ms(150);  // the first holding reply is in
+  ASSERT_EQ(sim.sent.size(), 1u);
+  ASSERT_EQ(sim.poller.good_replies(), 1u);
+  // A whole valid holding reply with a different state of charge, then a few stray bytes, all while
+  // no request is in flight.
+  Snapshot other = pack_snapshot(1, 1);
+  other.soc_pct = 42;
+  uint8_t out[givenergy_lv::MAX_REPLY_LEN];
+  const auto poll = with_crc({0x01, 0x03, 0x00, 0x00, 0x00, 0x1C});
+  const size_t len = givenergy_lv::build_reply(poll.data(), other, out);
+  std::vector<uint8_t> garbage(out, out + len);
+  garbage.insert(garbage.end(), {0xFF, 0x00, 0x12});
+  sim.put(garbage, sim.now_us);
+  sim.run_ms(1000);
+  EXPECT_EQ(sim.poller.holding().soc_pct, 97);
+  // The garbage ended at about 215 ms; the next request follows 125 ms of quiet.
+  ASSERT_GE(sim.sent.size(), 2u);
+  const uint64_t garbage_end_ms = (150000 + garbage.size() * BYTE_US + 999) / 1000;
+  EXPECT_EQ(sim.sent[1].t_ms, garbage_end_ms + givenergy_lv::SILENCE_AFTER_ERROR_MS);
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+}
+
+TEST(GivEnergyLvPoller, WorksAcrossMillisWrap) {
+  Sim sim;
+  // The counter wraps 10.5 s in, halfway between two holding polls.
+  sim.base_ms = 0xFFFFFFFFul - 10500;
+  sim.run_ms(30000);
+  const auto fc3 = sim.requests(3);
+  ASSERT_EQ(fc3.size(), 15u);
+  for (size_t i = 1; i < fc3.size(); i++) {
+    EXPECT_EQ(fc3[i].t_ms - fc3[i - 1].t_ms, givenergy_lv::HOLDING_PERIOD_MS);
+  }
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+  EXPECT_EQ(sim.poller.pack_count(), 1);
+  // The latest holding reply came after the wrap.
+  EXPECT_LT(sim.poller.holding_good_ms(), 30000u);
+  EXPECT_TRUE(sim.poller.pack(1).present);
+  // Only the scan at the start reached the empty slots; the wrap did not trigger another.
+  int empty_slot_reads = 0;
+  for (const auto& r : sim.requests(4)) {
+    empty_slot_reads += r.bytes[0] == 3 ? 1 : 0;
+  }
+  EXPECT_EQ(empty_slot_reads, 1);
+}
+
+TEST(GivEnergyLvPoller, BatteryBootIsTolerated) {
+  Sim sim;
+  sim.silent_until_us = 14100 * 1000ull;
+  sim.run_ms(14100);
+  EXPECT_EQ(sim.poller.good_replies(), 0u);
+  EXPECT_EQ(sim.poller.holding_good_ms(), 0u);
+  sim.run_ms(givenergy_lv::HOLDING_PERIOD_MS + 150);
+  EXPECT_GT(sim.poller.good_replies(), 0u);
+  EXPECT_NE(sim.poller.holding_good_ms(), 0u);
+  EXPECT_EQ(sim.poller.holding().soc_pct, 97);
+}
+
+}  // namespace
