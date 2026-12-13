@@ -31,6 +31,9 @@
 #include "FOXESS-BATTERY.h"
 #include "GEELY-GEOMETRY-C-BATTERY.h"
 #include "GEELY-SEA-BATTERY.h"
+#ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
+#include "GIVENERGY-LV-BATTERY.h"
+#endif  // SMALL_FLASH_DEVICE
 #include "GROWATT-HV-ARK-BATTERY.h"
 #include "GROWATT-LV-BATTERY.h"
 #include "HYUNDAI-IONIQ-28-BATTERY.h"
@@ -108,6 +111,9 @@ bool battery_type_uses_rs485(BatteryType type) {
   // or the settings page will hide the RS485 interface it needs.
   switch (type) {
     case BatteryType::DalyBms:
+#ifndef SMALL_FLASH_DEVICE
+    case BatteryType::GivEnergyLv:
+#endif
       return true;
     default:
       return false;
@@ -115,6 +121,10 @@ bool battery_type_uses_rs485(BatteryType type) {
 }
 static_assert(std::is_base_of<RS485Battery, DalyBms>::value,
               "battery_type_uses_rs485() lists DalyBms, which no longer derives from RS485Battery");
+#ifndef SMALL_FLASH_DEVICE
+static_assert(std::is_base_of<RS485Battery, GivEnergyLvBattery>::value,
+              "battery_type_uses_rs485() lists GivEnergyLv, which no longer derives from RS485Battery");
+#endif
 
 const char* name_for_battery_type(BatteryType type) {
   switch (type) {
@@ -191,6 +201,8 @@ const char* name_for_battery_type(BatteryType type) {
       return EcmpV2Battery::Name;
     case BatteryType::Fiat500e:
       return Fiat500eBattery::Name;
+    case BatteryType::GivEnergyLv:
+      return GivEnergyLvBattery::Name;
 #endif
     case BatteryType::MgGen1:
       return MgGen1Battery::Name;
@@ -366,6 +378,8 @@ Battery* create_battery(BatteryType type) {
       return new EcmpV2Battery();
     case BatteryType::Fiat500e:
       return new Fiat500eBattery();
+    case BatteryType::GivEnergyLv:
+      return new GivEnergyLvBattery();
 #endif
     case BatteryType::MgGen1:
       return new MgGen1Battery();
@@ -495,6 +509,7 @@ bool battery_detects_capacity(BatteryType type) {
 #ifndef SMALL_FLASH_DEVICE
     case BatteryType::StellantisEcmpV2:
     case BatteryType::Fiat500e:
+    case BatteryType::GivEnergyLv:
 #endif
     case BatteryType::FordMachE:
     case BatteryType::GeelyGeometryC:

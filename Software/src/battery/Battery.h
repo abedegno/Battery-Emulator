@@ -67,6 +67,7 @@ enum class BatteryType {
   StellantisEcmpV2 = 60,
   FiskerOcean = 61,
   Fiat500e = 62,
+  GivEnergyLv = 63,
   Highest
 };
 
