@@ -1,0 +1,161 @@
+#include "GIVENERGY-LV-MAPPING.h"
+
+#include "../devboard/utils/events.h"
+
+namespace givenergy_lv {
+
+namespace {
+
+constexpr int CELLS_PER_PACK = 16;
+constexpr int16_t ABSENT_TEMPERATURE_DC = -2730;  // what an unfitted sensor reads in block 1
+
+// HR20 bits that raise EVENT_BATTERY_CAUTION: the battery's own protection has acted.
+constexpr uint16_t CAUTION_ALARMS =
+    ALARM_OVER_CURRENT | ALARM_SHORT_CIRCUIT | ALARM_DISCHARGE_OVER_TEMP | ALARM_CHARGE_OVER_TEMP;
+// HR20 bits that raise EVENT_BATTERY_COLD.
+constexpr uint16_t COLD_ALARMS = ALARM_DISCHARGE_UNDER_TEMP | ALARM_CHARGE_UNDER_TEMP;
+
+// The battery number the per-battery events need: 2 or 3 for those datalayer slots, otherwise 1.
+uint8_t battery_number(const DATALAYER_BATTERY_TYPE& battery) {
+  if (&battery == &datalayer.battery2) {
+    return 2;
+  }
+  if (&battery == &datalayer.battery3) {
+    return 3;
+  }
+  return 1;
+}
+
+// Raises the event while any of the bits is set and clears it once they have all cleared.
+void follow_alarms(EVENTS_ENUM_TYPE event, uint16_t alarms, uint16_t bits, uint8_t number) {
+  if (alarms & bits) {
+    set_event(event, static_cast<int16_t>(alarms & bits), number);
+  } else {
+    clear_event(event, number);
+  }
+}
+
+void update_min_max(int16_t value, int16_t& lowest, int16_t& highest) {
+  if (value < lowest) {
+    lowest = value;
+  }
+  if (value > highest) {
+    highest = value;
+  }
+}
+
+}  // namespace
+
+bool firmware_is_tested(uint16_t hr13) {
+  return hr13 >= FIRST_TESTED_FIRMWARE && hr13 <= LAST_TESTED_FIRMWARE;
+}
+
+void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV) {
+  battery.info.chemistry = battery_chemistry_enum::LFP;
+  if (p.holding_good_ms() == 0) {
+    return;  // nothing read yet, so the datalayer keeps its defaults
+  }
+
+  // The holding registers belong to the stack: device 1 answers for every pack behind it.
+  const Snapshot& hr = p.holding();
+  battery.status.voltage_dV = hr.voltage_cV / 10;
+  battery.status.real_soc = hr.soc_pct * 100;
+
+  if (hr.firmware < FIRST_SPLIT_LIMIT_FIRMWARE) {
+    battery.status.max_charge_current_dA = hr.limit_cA / 10;
+    battery.status.max_discharge_current_dA = hr.limit_cA / 10;
+  } else {
+    battery.status.max_charge_current_dA = hr.charge_limit_cA / 10;
+    battery.status.max_discharge_current_dA = hr.discharge_limit_cA / 10;
+  }
+  // The safety layer zeroes the current limits whenever the power limits are 0, so set both.
+  battery.status.max_charge_power_W =
+      current_dA_to_power_W(battery.status.max_charge_current_dA, battery.status.voltage_dV);
+  battery.status.max_discharge_power_W =
+      current_dA_to_power_W(battery.status.max_discharge_current_dA, battery.status.voltage_dV);
+
+  // The battery reports no charge voltage, so the caller supplies it.
+  battery.info.max_design_voltage_dV = charge_voltage_dV;
+  battery.info.min_design_voltage_dV = MIN_DESIGN_VOLTAGE_DV;
+
+  battery.status.bms_reports_full = (hr.alarms & ALARM_OVER_VOLTAGE) != 0;
+  battery.status.bms_reports_empty = (hr.alarms & ALARM_UNDER_VOLTAGE) != 0;
+  const uint8_t number = battery_number(battery);
+  follow_alarms(EVENT_BATTERY_CAUTION, hr.alarms, CAUTION_ALARMS, number);
+  follow_alarms(EVENT_BATTERY_COLD, hr.alarms, COLD_ALARMS, number);
+
+  // Raised once and left active: the firmware cannot change while the battery runs.
+  if (!firmware_is_tested(hr.firmware)) {
+    const EVENTS_STATE_TYPE state = get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state;
+    if (state != EVENT_STATE_ACTIVE && state != EVENT_STATE_ACTIVE_LATCHED) {
+      set_event(EVENT_BATTERY_FIRMWARE_UNTESTED, static_cast<int16_t>(hr.firmware));
+    }
+  }
+
+  // Everything else comes from the input-register blocks of each present pack, in device order.
+  int32_t current_mA = 0;
+  uint64_t full_cAh = 0, design_cAh = 0, remaining_cAh = 0;
+  uint16_t cycles = 0, cell_max_mV = 0, cell_min_mV = 0xFFFF;
+  int16_t temp_min_dC = INT16_MAX, temp_max_dC = INT16_MIN;
+  int cells = 0;
+  for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
+    const PackState& pack = p.pack(device);
+    if (!pack.present) {
+      continue;
+    }
+    const Snapshot& s = pack.snap;
+    current_mA += s.current_mA;
+    full_cAh += s.full_capacity_cAh;
+    design_cAh += s.design_capacity_cAh;
+    remaining_cAh += s.remaining_cAh;
+    if (s.cycles > cycles) {
+      cycles = s.cycles;
+    }
+    for (int i = 0; i < CELLS_PER_PACK && cells < MAX_AMOUNT_CELLS; i++) {
+      battery.status.cell_voltages_mV[cells++] = s.cells_mV[i];
+    }
+    if (s.cell_max_mV > cell_max_mV) {
+      cell_max_mV = s.cell_max_mV;
+    }
+    if (s.cell_min_mV < cell_min_mV) {
+      cell_min_mV = s.cell_min_mV;
+    }
+    update_min_max(s.temp_min_dC, temp_min_dC, temp_max_dC);
+    update_min_max(s.temp_max_dC, temp_min_dC, temp_max_dC);
+    for (int16_t t : s.sensor_temps_dC) {
+      if (t != ABSENT_TEMPERATURE_DC) {
+        update_min_max(t, temp_min_dC, temp_max_dC);
+      }
+    }
+  }
+
+  battery.info.number_of_cells = cells;
+  if (cells == 0) {
+    // No pack read yet, or none left: HR23 covers the first pack and HR24 is its temperature.
+    // The capacities, cycles and cell extremes keep their last values.
+    battery.status.current_dA = hr.current_cA / 10;
+    battery.status.temperature_min_dC = hr.temperature_C * 10;
+    battery.status.temperature_max_dC = hr.temperature_C * 10;
+    return;
+  }
+
+  // HR23 covers the first pack only, so the stack's current is the sum of the packs' own.
+  battery.status.current_dA = static_cast<int16_t>(current_mA / 100);
+  battery.status.temperature_min_dC = temp_min_dC;
+  battery.status.temperature_max_dC = temp_max_dC;
+  battery.status.cell_max_voltage_mV = cell_max_mV;
+  battery.status.cell_min_voltage_mV = cell_min_mV;
+  battery.status.cycle_count = cycles;
+
+  battery.info.rated_capacity_cAh = static_cast<uint32_t>(design_cAh);
+  // Wh = Ah x V: cAh x cV / 10000.
+  battery.info.total_capacity_Wh = static_cast<uint32_t>(full_cAh * hr.voltage_cV / 10000);
+  battery.status.remaining_capacity_Wh = static_cast<uint32_t>(remaining_cAh * hr.voltage_cV / 10000);
+  battery.status.soh_available = design_cAh != 0;
+  if (design_cAh != 0) {
+    const uint64_t soh = full_cAh * 10000 / design_cAh;
+    battery.status.soh_pptt = static_cast<uint16_t>(soh > 10000 ? 10000 : soh);
+  }
+}
+
+}  // namespace givenergy_lv
