@@ -518,3 +518,33 @@ TEST(GivEnergyLvPoller, GoodReplyWithTrailingJunkDecodesThenWaitsForQuiet) {
 }
 
 }  // namespace
+
+TEST(GivEnergyLvPoller, PackIsCompleteOnlyOnceBlocks2And3AreRead) {
+  for (Slot gone : {Slot::Empty, Slot::Silent}) {
+    Sim sim;
+    // Block 1 from the scan makes the pack present; blocks 2 and 3 have not been read yet.
+    while (!sim.poller.pack(1).present && sim.t_ms() < 10000) {
+      sim.step();
+    }
+    ASSERT_TRUE(sim.poller.pack(1).present);
+    EXPECT_FALSE(sim.poller.pack(1).complete);
+    while (!sim.poller.pack(1).complete && sim.t_ms() < 10000) {
+      sim.step();
+    }
+    EXPECT_TRUE(sim.poller.pack(1).complete);
+
+    sim.slots[1] = gone;
+    sim.run_ms(givenergy_lv::SCAN_PERIOD_MS + givenergy_lv::PACK_STALE_MS);
+    EXPECT_FALSE(sim.poller.pack(1).present);
+    EXPECT_FALSE(sim.poller.pack(1).complete);
+
+    // Back again: incomplete until its blocks 2 and 3 have been read afresh.
+    sim.slots[1] = Slot::Pack;
+    const uint64_t start = sim.t_ms();
+    while (!sim.poller.pack(1).present && sim.t_ms() - start < 2 * givenergy_lv::SCAN_PERIOD_MS) {
+      sim.step();
+    }
+    ASSERT_TRUE(sim.poller.pack(1).present);
+    EXPECT_FALSE(sim.poller.pack(1).complete);
+  }
+}

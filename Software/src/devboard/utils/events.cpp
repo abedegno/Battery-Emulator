@@ -295,7 +295,7 @@ void init_events(void) {
   events.entries[EVENT_GPIO_CONFLICT].level = EVENT_LEVEL_ERROR;
   events.entries[EVENT_GPIO_NOT_DEFINED].level = EVENT_LEVEL_ERROR;
   events.entries[EVENT_INVERTER_REBOOT_DECLINED].level = EVENT_LEVEL_WARNING;
-  events.entries[EVENT_BATTERY_FIRMWARE_UNTESTED].level = EVENT_LEVEL_INFO;
+  set_battery_event_level(EVENT_BATTERY_FIRMWARE_UNTESTED, EVENT_LEVEL_INFO);
 }
 
 void set_event(EVENTS_ENUM_TYPE event, int16_t data) {
@@ -318,6 +318,9 @@ static_assert(EVENT_BATTERY2_TEMP_DEVIATION_HIGH == EVENT_BATTERY_TEMP_DEVIATION
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert(EVENT_CELL_OVER_VOLTAGE_BAT2 == EVENT_CELL_OVER_VOLTAGE + 1 &&
                   EVENT_CELL_OVER_VOLTAGE_BAT3 == EVENT_CELL_OVER_VOLTAGE + 2,
+              "Per-battery event variants must stay contiguous and in 1,2,3 order");
+static_assert(EVENT_BATTERY2_FIRMWARE_UNTESTED == EVENT_BATTERY_FIRMWARE_UNTESTED + 1 &&
+                  EVENT_BATTERY3_FIRMWARE_UNTESTED == EVENT_BATTERY_FIRMWARE_UNTESTED + 2,
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert((EVENT_CAN_BATTERY3_MISSING - EVENT_BATTERY_FUSE + 1) % 3 == 0,
               "The per-battery event block must consist of whole 1,2,3 triplets");

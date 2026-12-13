@@ -18,6 +18,7 @@ constexpr unsigned long HOLDING_PERIOD_MS = 2000, BLOCK_GAP_MS = 250, SCAN_PERIO
 
 struct PackState {
   bool present;
+  bool complete;  // blocks 2 and 3 have both been read since the pack became present
   unsigned long last_good_ms;
   Snapshot snap;  // snap holds blocks 1 to 3
 };
@@ -38,6 +39,7 @@ class Poller {
  private:
   enum class Kind : uint8_t { Holding, Scan, Block };
 
+  void drop(uint8_t index);
   void check_timeout(unsigned long now_ms);
   void finish_reply(ReplyStatus status, unsigned long now_ms);
   void take_reply(unsigned long now_ms);
@@ -47,6 +49,7 @@ class Poller {
   Snapshot holding_{};
   unsigned long holding_good_ms_ = 0;
   PackState packs_[LAST_DEVICE]{};
+  uint8_t blocks_read_[LAST_DEVICE]{};  // bit n set once block n has decoded since the pack became present
   uint32_t good_ = 0;
   uint32_t bad_ = 0;
 

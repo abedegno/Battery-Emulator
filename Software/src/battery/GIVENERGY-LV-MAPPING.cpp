@@ -84,15 +84,20 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   follow_alarms(EVENT_BATTERY_CAUTION, hr.alarms, CAUTION_ALARMS, number);
   follow_alarms(EVENT_BATTERY_COLD, hr.alarms, COLD_ALARMS, number);
 
-  // Raised once and left active: the firmware cannot change while the battery runs.
-  if (!firmware_is_tested(hr.firmware)) {
-    const EVENTS_STATE_TYPE state = get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state;
+  // Raised once, not on every pass, and cleared when a tested version reads back, for example
+  // after the battery has been swapped or updated.
+  if (firmware_is_tested(hr.firmware)) {
+    clear_event(EVENT_BATTERY_FIRMWARE_UNTESTED, number);
+  } else {
+    const EVENTS_STATE_TYPE state =
+        get_event_pointer(static_cast<EVENTS_ENUM_TYPE>(EVENT_BATTERY_FIRMWARE_UNTESTED + number - 1))->state;
     if (state != EVENT_STATE_ACTIVE && state != EVENT_STATE_ACTIVE_LATCHED) {
-      set_event(EVENT_BATTERY_FIRMWARE_UNTESTED, static_cast<int16_t>(hr.firmware));
+      set_event(EVENT_BATTERY_FIRMWARE_UNTESTED, static_cast<int16_t>(hr.firmware), number);
     }
   }
 
-  // Everything else comes from the input-register blocks of each present pack, in device order.
+  // Everything else comes from the input-register blocks of each pack, in device order. Only a
+  // pack with all three blocks read counts: until then its cells, capacities and current read 0.
   int32_t current_mA = 0;
   uint64_t full_cAh = 0, design_cAh = 0, remaining_cAh = 0;
   uint16_t cycles = 0, cell_max_mV = 0, cell_min_mV = 0xFFFF;
@@ -100,7 +105,7 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   int cells = 0;
   for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
     const PackState& pack = p.pack(device);
-    if (!pack.present) {
+    if (!pack.present || !pack.complete) {
       continue;
     }
     const Snapshot& s = pack.snap;
@@ -131,7 +136,7 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
 
   battery.info.number_of_cells = cells;
   if (cells == 0) {
-    // No pack read yet, or none left: HR23 covers the first pack and HR24 is its temperature.
+    // No pack fully read yet, or none left: HR23 covers the first pack and HR24 is its temperature.
     // The capacities, cycles and cell extremes keep their last values.
     battery.status.current_dA = hr.current_cA / 10;
     battery.status.temperature_min_dC = hr.temperature_C * 10;

@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <vector>
 
 #include "../Software/src/battery/GIVENERGY-LV-MAPPING.h"
@@ -65,13 +66,18 @@ Snapshot pack_snapshot(int32_t current_mA, uint16_t first_cell_mV) {
 }
 
 // Runs a poller against a fake stack for ms milliseconds. Device 1 answers FC3 with holding and
-// devices 1 to packs.size() answer FC4 with their pack; the other slots answer as empty.
-void run(Poller& p, const Snapshot& holding, const std::vector<Snapshot>& packs, unsigned long ms = 10000) {
+// devices 1 to packs.size() answer FC4 with their pack; the other slots answer as empty. Stops
+// early once stop returns true.
+void run(Poller& p, const Snapshot& holding, const std::vector<Snapshot>& packs, unsigned long ms = 10000,
+         const std::function<bool()>& stop = nullptr) {
   std::deque<std::pair<unsigned long, std::vector<uint8_t>>> line;
   for (unsigned long now = 1000; now < 1000 + ms; now++) {
     while (!line.empty() && line.front().first <= now) {
       p.on_bytes(line.front().second.data(), line.front().second.size(), now);
       line.pop_front();
+    }
+    if (stop && stop()) {
+      return;
     }
     uint8_t out[givenergy_lv::REQUEST_LEN];
     if (p.next_request(now, out) == 0) {
@@ -216,6 +222,27 @@ TEST(GivEnergyLvMapping, UntestedFirmwareEventOnce) {
   EXPECT_EQ(e->level, EVENT_LEVEL_INFO);
 }
 
+TEST(GivEnergyLvMapping, UntestedFirmwareEventIsPerBattery) {
+  Snapshot holding = holding_snapshot();
+  holding.firmware = 4009;
+  Poller p;
+  run(p, holding, {pack_snapshot(0, 3300)});
+  givenergy_lv::map_to_datalayer(p, datalayer.battery2, 560);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY2_FIRMWARE_UNTESTED)->state, EVENT_STATE_ACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY3_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
+}
+
+TEST(GivEnergyLvMapping, UntestedFirmwareEventClearsOnATestedVersion) {
+  Snapshot holding = holding_snapshot();
+  holding.firmware = 4009;
+  Mapped old(holding, {pack_snapshot(0, 3300)});
+  ASSERT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_ACTIVE);
+  holding.firmware = 3022;  // the battery was swapped or updated
+  Mapped swapped(holding, {pack_snapshot(0, 3300)});
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
+}
+
 TEST(GivEnergyLvMapping, TestedFirmwareRaisesNoEvent) {
   Mapped m(holding_snapshot(), {pack_snapshot(0, 3300)});
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->occurences, 0);
@@ -329,4 +356,42 @@ TEST(GivEnergyLvMapping, EventsGoToTheBatteryBeingMapped) {
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY2_COLD)->state, EVENT_STATE_ACTIVE);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_COLD)->state, EVENT_STATE_INACTIVE);
+}
+
+TEST(GivEnergyLvMapping, HalfReadPackContributesNothing) {
+  Snapshot holding = holding_snapshot();
+  holding.current_cA = 2000;
+  Poller p;
+  // Stop as soon as block 1 has made the pack present, before blocks 2 and 3 are read.
+  run(p, holding, {pack_snapshot(18500, 3300)}, 10000, [&p] { return p.pack(1).present; });
+  ASSERT_TRUE(p.pack(1).present);
+  ASSERT_FALSE(p.pack(1).complete);
+  DATALAYER_BATTERY_TYPE b;
+  const DATALAYER_BATTERY_TYPE defaults{};
+  givenergy_lv::map_to_datalayer(p, b, 560);
+  EXPECT_EQ(b.info.number_of_cells, 0);
+  EXPECT_EQ(b.status.current_dA, 200);  // from HR23
+  EXPECT_EQ(b.status.temperature_min_dC, 260);
+  EXPECT_EQ(b.status.temperature_max_dC, 260);
+  EXPECT_NE(b.status.cell_min_voltage_mV, 0);
+  EXPECT_EQ(b.status.cell_min_voltage_mV, defaults.status.cell_min_voltage_mV);
+  EXPECT_EQ(b.status.soh_pptt, defaults.status.soh_pptt);
+  EXPECT_EQ(b.info.rated_capacity_cAh, defaults.info.rated_capacity_cAh);
+}
+
+TEST(GivEnergyLvMapping, OnlyCompletePacksCount) {
+  Snapshot holding = holding_snapshot();
+  Poller p;
+  // Pack 1 is complete; stop once pack 2 is present but before its blocks 2 and 3.
+  run(p, holding, {pack_snapshot(20000, 3300), pack_snapshot(18500, 3400)}, 10000,
+      [&p] { return p.pack(1).complete && p.pack(2).present; });
+  ASSERT_TRUE(p.pack(1).complete);
+  ASSERT_TRUE(p.pack(2).present);
+  ASSERT_FALSE(p.pack(2).complete);
+  DATALAYER_BATTERY_TYPE b;
+  givenergy_lv::map_to_datalayer(p, b, 560);
+  EXPECT_EQ(b.info.number_of_cells, 16);
+  EXPECT_EQ(b.status.current_dA, 200);
+  EXPECT_EQ(b.status.cell_min_voltage_mV, 3300);
+  EXPECT_EQ(b.info.rated_capacity_cAh, 16000u);
 }

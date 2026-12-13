@@ -28,9 +28,9 @@ uint32_t since(unsigned long now_ms, unsigned long then_ms) {
 size_t Poller::next_request(unsigned long now_ms, uint8_t* out) {
   // First, so that a noisy line, which keeps the quiet wait below from ending, cannot keep stale
   // packs reported as present.
-  for (PackState& p : packs_) {
-    if (p.present && since(now_ms, p.last_good_ms) >= PACK_STALE_MS) {
-      p.present = false;
+  for (uint8_t i = 0; i < LAST_DEVICE; i++) {
+    if (packs_[i].present && since(now_ms, packs_[i].last_good_ms) >= PACK_STALE_MS) {
+      drop(i);
     }
   }
 
@@ -121,6 +121,12 @@ uint8_t Poller::pack_count() const {
   return n;
 }
 
+void Poller::drop(uint8_t index) {
+  packs_[index].present = false;
+  packs_[index].complete = false;
+  blocks_read_[index] = 0;
+}
+
 void Poller::check_timeout(unsigned long now_ms) {
   if (in_flight_ && since(now_ms, sent_ms_) >= REPLY_TIMEOUT_MS) {
     in_flight_ = false;
@@ -156,9 +162,10 @@ void Poller::take_reply(unsigned long now_ms) {
     }
     return;
   }
-  PackState& p = packs_[request_[0] - 1];
+  const uint8_t index = request_[0] - 1;
+  PackState& p = packs_[index];
   if (block_ == 1 && block1_is_absent(rx_, rx_len_)) {
-    p.present = false;
+    drop(index);
     return;
   }
   if (kind_ == Kind::Block && !p.present) {
@@ -181,6 +188,9 @@ void Poller::take_reply(unsigned long now_ms) {
   if (ok) {
     p.present = true;
     p.last_good_ms = now_ms;
+    blocks_read_[index] |= static_cast<uint8_t>(1u << block_);
+    // Until blocks 2 and 3 are in, the pack's cells, capacities and current read 0.
+    p.complete = (blocks_read_[index] & 0x0C) == 0x0C;
   }
 }
 
