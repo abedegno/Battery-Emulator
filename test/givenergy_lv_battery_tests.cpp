@@ -3,12 +3,14 @@
 
 #include <cstring>
 #include <deque>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../Software/src/battery/BATTERIES.h"
 #include "../Software/src/battery/GIVENERGY-LV-BATTERY.h"
+#include "../Software/src/battery/GIVENERGY-LV-MAPPING.h"
 #include "../Software/src/datalayer/datalayer.h"
 #include "../Software/src/devboard/hal/hal.h"
 #include "../Software/src/devboard/safety/safety.h"
@@ -70,16 +72,38 @@ Snapshot pack_snapshot() {
   return s;
 }
 
+// A second pack: 3018 firmware, 300 cycles, 2.5 A out, cells 3301 to 3316 mV.
+Snapshot second_pack_snapshot() {
+  Snapshot s = pack_snapshot();
+  s.firmware = 3018;
+  s.cycles = 300;
+  s.current_mA = -2500;
+  s.full_capacity_cAh = 9500;
+  s.design_capacity_cAh = 10000;
+  s.remaining_cAh = 5890;
+  s.block2_soc_pct = 62;
+  for (int i = 0; i < 16; i++) {
+    s.cells_mV[i] = 3301 + i;
+  }
+  s.cell_max_mV = 3316;
+  s.cell_min_mV = 3301;
+  return s;
+}
+
 // A fake battery on the far end of Serial2. Device 1 answers holding reads with the stack and
-// block reads with its pack; devices 2 to 5 answer as empty slots. Each reply arrives 60 ms after
-// the request.
+// block reads with its pack. With packs set to 2, device 2 answers block reads with pack2; the
+// other devices answer as empty slots. Each reply arrives 60 ms after the request.
 class FakeBattery {
  public:
   bool answering = true;
   // HR15 as the battery sends it. The encoder always sends 0 there, so it is patched in.
   uint16_t hr15 = 0;
+  uint8_t packs = 1;
+  // False leaves device 2's block 2 and 3 reads unanswered, so that pack is never complete.
+  bool pack2_answers_blocks_2_and_3 = true;
   Snapshot holding = holding_snapshot();
   Snapshot pack = pack_snapshot();
+  Snapshot pack2 = second_pack_snapshot();
 
   void step(unsigned long now) {
     while (!line_.empty() && line_.front().first <= now) {
@@ -95,11 +119,16 @@ class FakeBattery {
       }
       const uint8_t device = req[0];
       const bool holding_read = req[1] == 3;
-      const bool is_pack = device == 1;
+      const bool is_pack = device <= packs;
+      const uint16_t block_start = (req[2] << 8) | req[3];
+      if (!holding_read && device == 2 && block_start != givenergy_lv::BLOCK1_START && !pack2_answers_blocks_2_and_3) {
+        continue;
+      }
       req[0] = holding_read || is_pack ? 1 : 2;
       fix_crc(req);
       uint8_t reply[givenergy_lv::MAX_REPLY_LEN];
-      const size_t len = givenergy_lv::build_reply(req.data(), holding_read || !is_pack ? holding : pack, reply);
+      const Snapshot& source = holding_read || !is_pack ? holding : device == 1 ? pack : pack2;
+      const size_t len = givenergy_lv::build_reply(req.data(), source, reply);
       if (len == 0) {
         continue;
       }
@@ -349,4 +378,128 @@ TEST_F(GivEnergyLvBatteryTest, NoTopUpWithoutBatteryData) {
   EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 0);
   EXPECT_EQ(get_event_pointer(EVENT_TOPUP_TIMEOUT)->occurences, 0);
   EXPECT_NE(get_event_pointer(EVENT_TOPUP_TIMEOUT)->state, EVENT_STATE_ACTIVE);
+}
+
+namespace {
+
+std::string status_page(GivEnergyLvBattery& battery) {
+  return battery.get_status_renderer().get_status_html().c_str();
+}
+
+void expect_contains(const std::string& page, const std::string& text) {
+  EXPECT_NE(page.find(text), std::string::npos) << "missing \"" << text << "\" in:\n" << page;
+}
+
+// Two capital letters then eight capital letters or digits, the shape of a battery serial.
+bool has_serial_shape(const std::string& page) {
+  return std::regex_search(page, std::regex("[A-Z]{2}[A-Z0-9]{8}"));
+}
+
+// A two-pack fake with every serial field filled.
+void fill_serials(FakeBattery& fake) {
+  fake.packs = 2;
+  std::strcpy(fake.holding.serial, "ZZ00000001");
+  std::strcpy(fake.pack.serial, "ZZ00000001");
+  std::strcpy(fake.pack2.serial, "ZZ00000002");
+}
+
+}  // namespace
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsEveryField) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.holding.alarms = 0x00FF;
+  run(battery, fake, 70000);  // past the first pack scan
+  ASSERT_EQ(battery.poller_state().pack_count(), 2);
+
+  EXPECT_TRUE(battery.get_status_renderer().renders_own_battery_data());
+  const std::string page = status_page(battery);
+  EXPECT_FALSE(battery.get_status_renderer().html_render_failed());
+  expect_contains(page, "Packs found: 2");
+  expect_contains(page,
+                  "Pack 1: firmware 3020, 120 cycles, design capacity 100.00 Ah, full capacity 98.00 Ah, current "
+                  "15.00 A, cell min 3280 mV, cell max 3295 mV, state of charge 63 %");
+  expect_contains(page,
+                  "Pack 2: firmware 3018, 300 cycles, design capacity 100.00 Ah, full capacity 95.00 Ah, current "
+                  "-2.50 A, cell min 3301 mV, cell max 3316 mV, state of charge 62 %");
+  expect_contains(page, "State of charge (HR21): 63 %");
+  expect_contains(page, "Current limit (HR25): 90.00 A");
+  expect_contains(page, "Charge current limit (HR26): 50.00 A");
+  expect_contains(page, "Discharge current limit (HR27): 80.00 A");
+  expect_contains(page,
+                  "Alarms (HR20): over-current, short circuit, over-voltage, under-voltage, discharge "
+                  "over-temperature, charge over-temperature, discharge under-temperature, charge "
+                  "under-temperature");
+  expect_contains(page, "Battery asks for a full charge: no");
+  expect_contains(page, "Top-up: idle");
+  expect_contains(page, "Top-up reason: none");
+  expect_contains(page, "Hours since full: 0");
+  expect_contains(page, "Hours until due: 168");
+  const auto& p = battery.poller_state();
+  expect_contains(
+      page, "Replies: " + std::to_string(p.good_replies()) + " good, " + std::to_string(p.bad_replies()) + " bad");
+  EXPECT_GT(p.good_replies(), 0u);
+
+  EXPECT_EQ(page.find("ZZ0000000"), std::string::npos);
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsTheRequestAndTheTopUp) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.hr15 = 0x0001;
+  run(battery, fake, 10000);
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  const std::string page = status_page(battery);
+  expect_contains(page, "Alarms (HR20): none");
+  expect_contains(page, "Battery asks for a full charge: yes");
+  expect_contains(page, "Top-up: charging");
+  expect_contains(page, "Top-up reason: battery request");
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+
+  fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+  run(battery, fake, 5000);
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
+  expect_contains(status_page(battery), "Top-up: holding at full");
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsOffWhenTheScheduleIsOff) {
+  user_selected_givenergy_lv_topup.every_days = 0;
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run(battery, fake, 10000);
+  expect_contains(status_page(battery), "Hours until due: off");
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsAnIncompletePackAsReading) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.pack2_answers_blocks_2_and_3 = false;
+  run(battery, fake, 70000);
+  ASSERT_TRUE(battery.poller_state().pack(2).present);
+  ASSERT_FALSE(battery.poller_state().pack(2).complete);
+  const std::string page = status_page(battery);
+  expect_contains(page, "Pack 2: reading");
+  EXPECT_EQ(page.find("Pack 2: firmware"), std::string::npos);
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageBeforeTheBatteryAnswers) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.answering = false;
+  run(battery, fake, 5000);
+  const std::string page = status_page(battery);
+  expect_contains(page, "Waiting for the battery to answer");
+  expect_contains(page, "Packs found: 0");
+  EXPECT_EQ(page.find("HR21"), std::string::npos);
+  expect_contains(page, "Replies: 0 good");
 }

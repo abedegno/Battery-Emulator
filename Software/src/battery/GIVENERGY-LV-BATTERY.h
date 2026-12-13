@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "GIVENERGY-LV-HTML.h"
 #include "GIVENERGY-LV-MAPPING.h"
 #include "GIVENERGY-LV-POLLER.h"
 #include "GIVENERGY-LV-SETTINGS.h"
@@ -19,6 +20,7 @@ class GivEnergyLvBattery : public RS485Battery {
   void transmit_rs485(unsigned long now_ms);
   void receive();
   static constexpr const char* Name = "GivEnergy LV battery via RS485";
+  BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
 
   // The top-up controller's state, for the status page.
   givenergy_lv::TopUpState topup_state() const { return topup.state(); }
@@ -27,6 +29,10 @@ class GivEnergyLvBattery : public RS485Battery {
   uint32_t topup_hours_until_due() const { return topup.hours_until_due(user_selected_givenergy_lv_topup); }
   // True while the battery asks for a full charge (HR15 bit 0, from firmware 3018).
   bool topup_requested() const { return topup_request; }
+  // False when every_days is 0, so the schedule never starts a top-up.
+  bool topup_schedule_on() const { return user_selected_givenergy_lv_topup.every_days != 0; }
+  // What the poller has read, for the status page.
+  const givenergy_lv::Poller& poller_state() const { return poller; }
 
  private:
   // The battery protects a cell above 3700 mV and below 2200 mV. These limits sit one step beyond
@@ -46,6 +52,7 @@ class GivEnergyLvBattery : public RS485Battery {
   // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
   uint32_t good_replies_seen = 0;
+  GivEnergyLvHtmlRenderer renderer{*this};
 };
 
 #endif
