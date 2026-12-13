@@ -10,16 +10,28 @@
 #include "GIVENERGY-LV-TOPUP.h"
 #include "RS485Battery.h"
 
-// A GivEnergy LV battery, or a stack of up to five, read over its RS485 link on Serial2. It only
-// ever sends read requests, so it never changes anything in the battery, and every limit it
-// reports comes from the battery itself. The battery switches its own MOSFETs.
+// A GivEnergy LV battery, or a stack of up to five packs, read over its RS485 link on Serial2. The
+// packs are read at device addresses 1 to 5, so a sixth pack is not seen. It only ever sends read
+// requests, so it never changes anything in the battery. The current limits it reports come from
+// the battery itself, except that both are 0 while any pack runs firmware other than 3022, which is
+// required, and the charge limit is 0 for the few minutes after a top-up while the charge voltage
+// steps back down. The battery switches its own MOSFETs.
+//
+// The 56.0 V daily charge voltage and the 60 second pack scan were taken as starting points from
+// givbridge (open-giv/givbridge, MIT licence), with thanks.
 class GivEnergyLvBattery : public RS485Battery {
  public:
+  GivEnergyLvBattery() = default;
+  // The status page renderer holds a reference to its battery, so a copy would point at the wrong one.
+  GivEnergyLvBattery(const GivEnergyLvBattery&) = delete;
+  GivEnergyLvBattery& operator=(const GivEnergyLvBattery&) = delete;
+
   void setup();
   void update_values();
   void transmit_rs485(unsigned long now_ms);
   void receive();
-  static constexpr const char* Name = "GivEnergy LV battery via RS485";
+  // Not "via RS485": that is the name of inverter type 27, which makes the emulator act as one.
+  static constexpr const char* Name = "GivEnergy LV battery polled over RS485";
   BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
 
   // The top-up controller's state, for the status page.
@@ -31,6 +43,10 @@ class GivEnergyLvBattery : public RS485Battery {
   bool topup_requested() const { return topup_request; }
   // False when every_days is 0, so the schedule never starts a top-up.
   bool topup_schedule_on() const { return user_selected_givenergy_lv_topup.every_days != 0; }
+  // True while charging is paused after a top-up (see TopUp::charge_paused).
+  bool topup_charge_paused() const { return topup.charge_paused(); }
+  // The charge voltage sent now, in dV.
+  uint16_t charge_voltage_dV() const { return charge_voltage; }
   // What the poller has read, for the status page.
   const givenergy_lv::Poller& poller_state() const { return poller; }
 
@@ -51,7 +67,10 @@ class GivEnergyLvBattery : public RS485Battery {
   bool topup_request = false;
   // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
-  uint32_t good_replies_seen = 0;
+  uint16_t charge_voltage = givenergy_lv::PROVISIONAL_DAILY_DV;
+  // The alive counter is refreshed only by a new good holding reply, so the state of charge,
+  // voltage and limits cannot freeze while block reads alone still succeed.
+  unsigned long holding_good_seen_ms = 0;
   GivEnergyLvHtmlRenderer renderer{*this};
 };
 

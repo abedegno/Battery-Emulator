@@ -62,7 +62,6 @@ constexpr size_t B3_CELL_MIN = 38;
 constexpr size_t FC3_DATA = 3;  // device, function, byte count
 constexpr size_t FC4_DATA = 4;  // device, function, start address
 constexpr size_t CRC_LEN = 2;
-constexpr size_t EXCEPTION_LEN = 5;
 
 void put16(uint8_t* p, uint16_t value) {
   p[0] = value >> 8;

@@ -12,18 +12,18 @@ enum class InverterProtocolType;
 // reads them each second from user_selected_givenergy_lv_topup, loaded at boot.
 namespace givenergy_lv {
 
-// Settings store keys, each under the store's limit of 15 characters.
+// Settings store keys, each within the store's limit of 15 characters.
 constexpr const char* KEY_DAILY_DV = "GELVCVL";       // daily charge voltage, dV
 constexpr const char* KEY_TOPUP_DV = "GELVTOPV";      // top-up charge voltage, dV
 constexpr const char* KEY_EVERY_DAYS = "GELVFCDAYS";  // days without a full charge before a top-up, 0 off
 constexpr const char* KEY_HOLD_MIN = "GELVHOLDM";     // minutes held at the top-up voltage once full
 constexpr const char* KEY_LIMIT_H = "GELVLIMH";       // hours after which any top-up ends
 
-// The ranges a save must keep to. The top-up voltage starts at the daily voltage. The battery's
-// own cap (topup_cap_dV) still applies at run time, so 57.4 V is only reached from firmware 3022.
+// The ranges a save must keep to. The top-up voltage starts at the daily voltage and ends at
+// TOPUP_CAP_DV, 57.4 V, below the pack over-voltage alarm of firmware 3022.
 constexpr uint16_t DAILY_MIN_DV = 500;
 constexpr uint16_t DAILY_MAX_DV = 569;
-constexpr uint16_t TOPUP_MAX_DV = 574;
+constexpr uint16_t TOPUP_MAX_DV = TOPUP_CAP_DV;
 constexpr uint16_t EVERY_DAYS_MAX = 60;
 constexpr uint16_t HOLD_MAX_MIN = 240;
 constexpr uint16_t LIMIT_MIN_H = 1;

@@ -9,7 +9,9 @@
 // point; left at rest it drifts. The top-up controller raises the charge voltage sent to the
 // inverter now and then so that the battery reaches full: every few days without a full charge,
 // and whenever the battery asks for one. It only chooses the charge voltage, within a cap below
-// the battery's own over-voltage alarm. The battery's own limits still govern the current.
+// the battery's own over-voltage alarm. The battery's own limits still govern the current, with one
+// exception: once a top-up's hold is over, charge_paused reports a charge current limit of 0 until
+// the charge voltage is back at the daily voltage (see TopUp::charge_paused).
 namespace givenergy_lv {
 
 // The daily charge voltage, 56.0 V. Provisional: plan 3 sets it.
@@ -29,9 +31,10 @@ struct TopUpSettings {
 enum class TopUpState { Idle, Charging, Holding };
 enum class TopUpReason { None, Schedule, BatteryRequest };
 
-// The highest top-up voltage for the firmware: 56.9 V below 3022 and 57.4 V from 3022, each below
-// the battery's own pack over-voltage alarm. Provisional: plan 3 sets these.
-uint16_t topup_cap_dV(uint16_t hr13);
+// The highest charge voltage the controller ever returns, 57.4 V, below the pack over-voltage alarm
+// of firmware 3022, the only firmware the battery type runs with (see firmware_supported).
+// Provisional: plan 3 sets it.
+constexpr uint16_t TOPUP_CAP_DV = 574;
 
 // True when the battery reports full: HR20 bit 2 (the flag the mapping also reports as full), or
 // any present and fully read pack whose remaining capacity has reached its full capacity (the
@@ -50,19 +53,26 @@ class TopUp {
   // pack voltage (HR22) in dV. battery: 1, 2 or 3, the battery the events are raised on. Returns
   // the charge voltage to send, in dV.
   //
-  // During a top-up that is min(topup_dV, topup_cap_dV(hr13)). Outside one it steps down to
+  // During a top-up that is min(topup_dV, TOPUP_CAP_DV). Outside one it steps down to
   // daily_dV by 1 dV at most once a minute, and only to a voltage at or above pack_dV + 1 at the
   // moment of the step. So after a top-up it follows the pack down as the pack settles, a short
   // dip does not drag it down, and it never goes up except when a top-up starts or daily_dV itself
   // is raised. The first tick, and a raised daily_dV, give max(daily_dV, pack_dV + 1) capped at
-  // topup_cap_dV(hr13), so a reboot with the pack still high does not send a voltage below it.
+  // TOPUP_CAP_DV, so a reboot with the pack still high does not send a voltage below it.
   //
   // The battery class calls it only once the battery has answered, so no hours are counted and no
   // top-up starts without battery data.
-  uint16_t tick(unsigned long now_ms, bool full, bool request, uint16_t hr13, uint16_t pack_dV, const TopUpSettings& s,
+  uint16_t tick(unsigned long now_ms, bool full, bool request, uint16_t pack_dV, const TopUpSettings& s,
                 uint8_t battery = 1);
 
   TopUpState state() const { return state_; }
+  // True from the end of a top-up's hold while the charge voltage is still above the daily voltage.
+  // The battery then reports a charge current limit of 0, so an inverter that charges at constant
+  // voltage stops holding the pack at the top-up voltage, the pack relaxes and the step down can go
+  // on. The battery has reported full by then, so this only ends the top-up; it never raises a
+  // current. It ends when the charge voltage reaches the daily voltage or a new top-up starts. A
+  // top-up that times out without reaching full does not pause charging.
+  bool charge_paused() const { return charge_paused_; }
   TopUpReason reason() const { return reason_; }
   // Whole hours since the battery last reported full, or since boot: the count is kept in RAM only.
   uint32_t hours_since_full() const { return hours_since_full_; }
@@ -71,7 +81,7 @@ class TopUp {
 
  private:
   void start(TopUpReason why, uint32_t now, uint8_t battery);
-  static uint16_t floor_dV(const TopUpSettings& s, uint16_t pack_dV, uint16_t hr13);
+  static uint16_t floor_dV(const TopUpSettings& s, uint16_t pack_dV);
 
   bool started_ = false;  // false until the first tick
   TopUpState state_ = TopUpState::Idle;
@@ -86,6 +96,7 @@ class TopUp {
   uint32_t retry_start_ms_ = 0;
   uint16_t voltage_dV_ = PROVISIONAL_DAILY_DV;  // the voltage returned last
   uint32_t last_step_ms_ = 0;                   // the last step down, or the end of the top-up
+  bool charge_paused_ = false;                  // see charge_paused
 };
 
 }  // namespace givenergy_lv

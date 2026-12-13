@@ -1,3 +1,4 @@
+#ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
 #include "GIVENERGY-LV-MAPPING.h"
 
 #include "../devboard/utils/events.h"
@@ -46,11 +47,29 @@ void update_min_max(int16_t value, int16_t& lowest, int16_t& highest) {
 
 }  // namespace
 
-bool firmware_is_tested(uint16_t hr13) {
-  return hr13 >= FIRST_TESTED_FIRMWARE && hr13 <= LAST_TESTED_FIRMWARE;
+bool firmware_supported(uint16_t firmware) {
+  return firmware == SUPPORTED_FIRMWARE;
 }
 
-void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV) {
+uint16_t unsupported_firmware(const Poller& p) {
+  if (p.holding_good_ms() == 0) {
+    return 0;
+  }
+  const uint16_t hr13 = p.holding().firmware;
+  if (!firmware_supported(hr13)) {
+    return hr13;
+  }
+  for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
+    const PackState& pack = p.pack(device);
+    if (pack.present && pack.complete() && !firmware_supported(pack.snap.firmware)) {
+      return pack.snap.firmware;
+    }
+  }
+  return 0;
+}
+
+void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
+                      bool charge_paused) {
   battery.info.chemistry = battery_chemistry_enum::LFP;
   if (p.holding_good_ms() == 0) {
     return;  // nothing read yet, so the datalayer keeps its defaults
@@ -61,13 +80,10 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   battery.status.voltage_dV = hr.voltage_cV / 10;
   battery.status.real_soc = hr.soc_pct * 100;
 
-  if (hr.firmware < FIRST_SPLIT_LIMIT_FIRMWARE) {
-    battery.status.max_charge_current_dA = hr.limit_cA / 10;
-    battery.status.max_discharge_current_dA = hr.limit_cA / 10;
-  } else {
-    battery.status.max_charge_current_dA = hr.charge_limit_cA / 10;
-    battery.status.max_discharge_current_dA = hr.discharge_limit_cA / 10;
-  }
+  // Any firmware other than 3022 blocks both directions until the battery has been updated.
+  const uint16_t unsupported = unsupported_firmware(p);
+  battery.status.max_charge_current_dA = unsupported != 0 || charge_paused ? 0 : hr.charge_limit_cA / 10;
+  battery.status.max_discharge_current_dA = unsupported != 0 ? 0 : hr.discharge_limit_cA / 10;
   // The safety layer zeroes the current limits whenever the power limits are 0, so set both.
   battery.status.max_charge_power_W =
       current_dA_to_power_W(battery.status.max_charge_current_dA, battery.status.voltage_dV);
@@ -84,15 +100,15 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   follow_alarms(EVENT_BATTERY_CAUTION, hr.alarms, CAUTION_ALARMS, number);
   follow_alarms(EVENT_BATTERY_COLD, hr.alarms, COLD_ALARMS, number);
 
-  // Raised once, not on every pass, and cleared when a tested version reads back, for example
-  // after the battery has been swapped or updated.
-  if (firmware_is_tested(hr.firmware)) {
-    clear_event(EVENT_BATTERY_FIRMWARE_UNTESTED, number);
+  // Raised once, not on every pass, with the first firmware that is not 3022, and cleared as soon
+  // as every firmware reads 3022, for example after the battery has been updated.
+  if (unsupported == 0) {
+    clear_event(EVENT_BATTERY_FIRMWARE_UNSUPPORTED, number);
   } else {
     const EVENTS_STATE_TYPE state =
-        get_event_pointer(static_cast<EVENTS_ENUM_TYPE>(EVENT_BATTERY_FIRMWARE_UNTESTED + number - 1))->state;
+        get_event_pointer(static_cast<EVENTS_ENUM_TYPE>(EVENT_BATTERY_FIRMWARE_UNSUPPORTED + number - 1))->state;
     if (state != EVENT_STATE_ACTIVE && state != EVENT_STATE_ACTIVE_LATCHED) {
-      set_event(EVENT_BATTERY_FIRMWARE_UNTESTED, static_cast<int16_t>(hr.firmware), number);
+      set_event(EVENT_BATTERY_FIRMWARE_UNSUPPORTED, static_cast<int16_t>(unsupported), number);
     }
   }
 
@@ -105,7 +121,7 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   int cells = 0;
   for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
     const PackState& pack = p.pack(device);
-    if (!pack.present || !pack.complete) {
+    if (!pack.present || !pack.complete()) {
       continue;
     }
     const Snapshot& s = pack.snap;
@@ -164,3 +180,5 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
 }
 
 }  // namespace givenergy_lv
+
+#endif  // SMALL_FLASH_DEVICE

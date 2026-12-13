@@ -1,10 +1,9 @@
+#ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
 #include "GIVENERGY-LV-POLLER.h"
 
 namespace givenergy_lv {
 
 namespace {
-
-constexpr size_t EXCEPTION_LEN = 5;  // device, 0x80 | function, code, CRC
 
 struct Block {
   uint16_t start;
@@ -61,8 +60,10 @@ size_t Poller::next_request(unsigned long now_ms, uint8_t* out) {
     return send(PACK_DEVICE, 3, 0, Kind::Holding, now_ms, out);
   }
 
-  // Block reads fill the gaps, but none starts so late that its reply could hold up the next holding
-  // poll.
+  // Block reads fill the gaps. None starts within BLOCK_GAP_MS of the next holding poll, so a normal
+  // reply is in before that poll is due. A block read that times out can still hold up the holding
+  // poll by as much as its timeout and the quiet wait after it, but the next holding slot is counted
+  // from when the last one was due, not from when it went out, so the two second grid survives.
   if (since(now_ms, last_request_ms_) < BLOCK_GAP_MS || since_holding + BLOCK_GAP_MS > HOLDING_PERIOD_MS) {
     return 0;
   }
@@ -123,8 +124,7 @@ uint8_t Poller::pack_count() const {
 
 void Poller::drop(uint8_t index) {
   packs_[index].present = false;
-  packs_[index].complete = false;
-  blocks_read_[index] = 0;
+  packs_[index].blocks_read = 0;
 }
 
 void Poller::check_timeout(unsigned long now_ms) {
@@ -188,9 +188,7 @@ void Poller::take_reply(unsigned long now_ms) {
   if (ok) {
     p.present = true;
     p.last_good_ms = now_ms;
-    blocks_read_[index] |= static_cast<uint8_t>(1u << block_);
-    // Until blocks 2 and 3 are in, the pack's cells, capacities and current read 0.
-    p.complete = (blocks_read_[index] & 0x0C) == 0x0C;
+    p.blocks_read |= block_bit(block_);
   }
 }
 
@@ -228,3 +226,5 @@ size_t Poller::send(uint8_t device, uint8_t function, uint8_t block, Kind kind, 
 }
 
 }  // namespace givenergy_lv
+
+#endif  // SMALL_FLASH_DEVICE

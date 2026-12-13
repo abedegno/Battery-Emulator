@@ -1738,6 +1738,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
 #define GIVENERGY_LV_SETTING_HTML ""
 #endif  // SMALL_FLASH_DEVICE
 
+// The page's CSS (data-battery="63") and validateGivEnergyLvBattery name the GivEnergy LV battery by
+// its number, as the page does for every battery type.
+static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
+              "Update the GivEnergy LV battery's number in the settings page CSS and JS");
+
 #ifndef SMALL_FLASH_DEVICE
 // GivEnergy LV battery top-up settings, left out on small flash devices together with the battery
 #define GIVENERGY_LV_BATTERY_SETTING_HTML \
@@ -1758,9 +1763,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
           <label>Hours after which a top-up ends: </label>
           <input type='number' name='GELVLIMH' value="%GELVLIMH%" min="1" max="24" step="1" />
 
-          <p style='grid-column: span 2;'>The top-up voltage is capped below the battery's pack over-voltage
-          alarm: 56.9 V before battery firmware 3022 and 57.4 V from 3022. A top-up also starts whenever the
-          battery asks for a full charge. The battery's own limits still set the charge current.</p>
+          <p style='grid-column: span 2;'>The battery must run firmware 3022: with any other version it is
+          still read, but charging and discharging are blocked until every pack has been updated. The top-up
+          voltage is capped at 57.4 V, below the pack over-voltage alarm of firmware 3022. A top-up also starts
+          whenever the battery asks for a full charge. The battery's own limits set the charge current, except
+          that charging pauses after a top-up until the charge voltage is back at the daily voltage.</p>
         </div>
 )rawliteral"
 #else

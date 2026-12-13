@@ -1,3 +1,4 @@
+#ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
 #include "GIVENERGY-LV-SETTINGS.h"
 
 #include <errno.h>
@@ -97,3 +98,5 @@ const char* rs485_pairing_error(BatteryType battery, InverterProtocolType invert
 }
 
 }  // namespace givenergy_lv
+
+#endif  // SMALL_FLASH_DEVICE

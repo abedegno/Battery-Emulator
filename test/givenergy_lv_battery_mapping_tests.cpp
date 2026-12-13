@@ -23,11 +23,11 @@ void fix_crc(std::vector<uint8_t>& frame) {
   frame[frame.size() - 1] = crc >> 8;
 }
 
-// The holding registers of a stack: 3020 firmware, 56.17 V, 97 %, limits of 3.2 A and 80 A.
+// The holding registers of a stack: 3022 firmware, 56.17 V, 97 %, limits of 3.2 A and 80 A.
 Snapshot holding_snapshot() {
   Snapshot s{};
   std::strcpy(s.serial, "pack000001");
-  s.firmware = 3020;
+  s.firmware = 3022;
   s.capacity_Ah = 160;
   s.status = 0x00CF;
   s.soc_pct = 97;
@@ -136,7 +136,6 @@ TEST(GivEnergyLvMapping, VoltageAndSocFromHoldingRegisters) {
 
 TEST(GivEnergyLvMapping, LimitsFromHr26Hr27) {
   Snapshot holding = holding_snapshot();
-  holding.firmware = 3020;
   holding.charge_limit_cA = 8000;
   holding.discharge_limit_cA = 8000;
   holding.limit_cA = 9000;
@@ -154,15 +153,15 @@ TEST(GivEnergyLvMapping, ChargeAndDischargeLimitsAreSeparate) {
   EXPECT_EQ(m.battery.status.max_discharge_current_dA, 800);
 }
 
-TEST(GivEnergyLvMapping, OldFirmwareUsesHr25) {
-  Snapshot holding = holding_snapshot();
-  holding.firmware = 3010;
-  holding.limit_cA = 5000;
-  holding.charge_limit_cA = 0;
-  holding.discharge_limit_cA = 0;
-  Mapped m(holding, {pack_snapshot(0, 3300)});
-  EXPECT_EQ(m.battery.status.max_charge_current_dA, 500);
-  EXPECT_EQ(m.battery.status.max_discharge_current_dA, 500);
+TEST(GivEnergyLvMapping, ChargePauseZeroesOnlyTheChargeLimit) {
+  Poller p;
+  run(p, holding_snapshot(), {pack_snapshot(0, 3300)});
+  DATALAYER_BATTERY_TYPE battery;
+  givenergy_lv::map_to_datalayer(p, battery, 565, true);
+  EXPECT_EQ(battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(battery.status.max_charge_power_W, 0u);
+  EXPECT_EQ(battery.status.max_discharge_current_dA, 800);
+  EXPECT_EQ(battery.info.max_design_voltage_dV, 565);
 }
 
 TEST(GivEnergyLvMapping, SohCappedAt100) {
@@ -210,50 +209,78 @@ TEST(GivEnergyLvMapping, FullAndEmptyFlags) {
   EXPECT_TRUE(empty.battery.status.bms_reports_empty);
 }
 
-TEST(GivEnergyLvMapping, UntestedFirmwareEventOnce) {
+TEST(GivEnergyLvMapping, UnsupportedFirmwareBlocksWithAnErrorRaisedOnce) {
+  init_events();  // sets the event levels
+  reset_all_events();
   Snapshot holding = holding_snapshot();
   holding.firmware = 4009;
   Mapped m(holding, {pack_snapshot(0, 3300)});
   givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
   givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
-  const EVENTS_STRUCT_TYPE* e = get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED);
+  const EVENTS_STRUCT_TYPE* e = get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED);
   EXPECT_EQ(e->occurences, 1);
   EXPECT_EQ(e->data, 4009);
-  EXPECT_EQ(e->level, EVENT_LEVEL_INFO);
+  EXPECT_EQ(e->level, EVENT_LEVEL_ERROR);
+  EXPECT_EQ(m.battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(m.battery.status.max_discharge_current_dA, 0);
+  EXPECT_EQ(m.battery.status.max_charge_power_W, 0u);
+  EXPECT_EQ(m.battery.status.max_discharge_power_W, 0u);
+  EXPECT_EQ(m.battery.status.real_soc, 9700);  // still read
+  EXPECT_EQ(m.battery.info.number_of_cells, 16);
 }
 
-TEST(GivEnergyLvMapping, UntestedFirmwareEventIsPerBattery) {
+TEST(GivEnergyLvMapping, UnsupportedFirmwareEventIsPerBattery) {
   Snapshot holding = holding_snapshot();
   holding.firmware = 4009;
   Poller p;
   run(p, holding, {pack_snapshot(0, 3300)});
   givenergy_lv::map_to_datalayer(p, datalayer.battery2, 560);
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY2_FIRMWARE_UNTESTED)->state, EVENT_STATE_ACTIVE);
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY3_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY2_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_ACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_INACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY3_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_INACTIVE);
 }
 
-TEST(GivEnergyLvMapping, UntestedFirmwareEventClearsOnATestedVersion) {
+TEST(GivEnergyLvMapping, UnsupportedFirmwareEventClearsOn3022) {
   Snapshot holding = holding_snapshot();
-  holding.firmware = 4009;
-  Mapped old(holding, {pack_snapshot(0, 3300)});
-  ASSERT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_ACTIVE);
-  holding.firmware = 3022;  // the battery was swapped or updated
-  Mapped swapped(holding, {pack_snapshot(0, 3300)});
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->state, EVENT_STATE_INACTIVE);
+  holding.firmware = 3020;
+  Snapshot pack = pack_snapshot(0, 3300);
+  pack.firmware = 3020;
+  Mapped old(holding, {pack});
+  ASSERT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_ACTIVE);
+  holding.firmware = 3022;  // the battery was updated
+  pack.firmware = 3022;
+  Mapped updated(holding, {pack});
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_INACTIVE);
+  EXPECT_EQ(updated.battery.status.max_discharge_current_dA, 800);
 }
 
-TEST(GivEnergyLvMapping, TestedFirmwareRaisesNoEvent) {
-  Mapped m(holding_snapshot(), {pack_snapshot(0, 3300)});
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->occurences, 0);
+TEST(GivEnergyLvMapping, Firmware3022RaisesNoEvent) {
+  Mapped m(holding_snapshot(), {pack_snapshot(0, 3300), pack_snapshot(0, 3300)});
+  EXPECT_EQ(givenergy_lv::unsupported_firmware(m.poller), 0);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->occurences, 0);
 }
 
-TEST(GivEnergyLvMapping, FirmwareIsTestedFrom3017To3022) {
-  EXPECT_FALSE(givenergy_lv::firmware_is_tested(3016));
-  EXPECT_TRUE(givenergy_lv::firmware_is_tested(3017));
-  EXPECT_TRUE(givenergy_lv::firmware_is_tested(3022));
-  EXPECT_FALSE(givenergy_lv::firmware_is_tested(3023));
-  EXPECT_FALSE(givenergy_lv::firmware_is_tested(4009));
+TEST(GivEnergyLvMapping, OnlyFirmware3022IsSupported) {
+  EXPECT_FALSE(givenergy_lv::firmware_supported(3017));
+  EXPECT_FALSE(givenergy_lv::firmware_supported(3021));
+  EXPECT_TRUE(givenergy_lv::firmware_supported(3022));
+  EXPECT_FALSE(givenergy_lv::firmware_supported(3023));
+  EXPECT_FALSE(givenergy_lv::firmware_supported(4009));
+}
+
+TEST(GivEnergyLvMapping, AnyPackOnOtherFirmwareIsUnsupported) {
+  Snapshot older = pack_snapshot(0, 3300);
+  older.firmware = 3020;
+  Mapped m(holding_snapshot(), {pack_snapshot(0, 3300), older});
+  ASSERT_TRUE(m.poller.pack(2).complete());
+  EXPECT_EQ(givenergy_lv::unsupported_firmware(m.poller), 3020);
+  EXPECT_EQ(m.battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(m.battery.status.max_discharge_current_dA, 0);
+}
+
+TEST(GivEnergyLvMapping, NothingIsUnsupportedBeforeTheFirstHoldingReply) {
+  Poller p;
+  EXPECT_EQ(givenergy_lv::unsupported_firmware(p), 0);
 }
 
 TEST(GivEnergyLvMapping, ThirtyTwoCellsForTwoPacks) {
@@ -304,7 +331,7 @@ TEST(GivEnergyLvMapping, NothingMappedBeforeTheFirstReply) {
   EXPECT_EQ(b.status.voltage_dV, 0);
   EXPECT_EQ(b.status.max_charge_current_dA, 0);
   EXPECT_EQ(b.status.max_discharge_current_dA, 0);
-  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNTESTED)->occurences, 0);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->occurences, 0);
 }
 
 TEST(GivEnergyLvMapping, ProtectionBitsRaiseCautionAndClear) {
@@ -365,7 +392,7 @@ TEST(GivEnergyLvMapping, HalfReadPackContributesNothing) {
   // Stop as soon as block 1 has made the pack present, before blocks 2 and 3 are read.
   run(p, holding, {pack_snapshot(18500, 3300)}, 10000, [&p] { return p.pack(1).present; });
   ASSERT_TRUE(p.pack(1).present);
-  ASSERT_FALSE(p.pack(1).complete);
+  ASSERT_FALSE(p.pack(1).complete());
   DATALAYER_BATTERY_TYPE b;
   const DATALAYER_BATTERY_TYPE defaults{};
   givenergy_lv::map_to_datalayer(p, b, 560);
@@ -384,10 +411,10 @@ TEST(GivEnergyLvMapping, OnlyCompletePacksCount) {
   Poller p;
   // Pack 1 is complete; stop once pack 2 is present but before its blocks 2 and 3.
   run(p, holding, {pack_snapshot(20000, 3300), pack_snapshot(18500, 3400)}, 10000,
-      [&p] { return p.pack(1).complete && p.pack(2).present; });
-  ASSERT_TRUE(p.pack(1).complete);
+      [&p] { return p.pack(1).complete() && p.pack(2).present; });
+  ASSERT_TRUE(p.pack(1).complete());
   ASSERT_TRUE(p.pack(2).present);
-  ASSERT_FALSE(p.pack(2).complete);
+  ASSERT_FALSE(p.pack(2).complete());
   DATALAYER_BATTERY_TYPE b;
   givenergy_lv::map_to_datalayer(p, b, 560);
   EXPECT_EQ(b.info.number_of_cells, 16);

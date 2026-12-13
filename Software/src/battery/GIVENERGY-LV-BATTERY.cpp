@@ -44,17 +44,21 @@ void GivEnergyLvBattery::setup() {
 
 void GivEnergyLvBattery::update_values() {
   // The top-up only runs once the battery has answered: until then no hours are counted and
-  // nothing starts, as there is no battery data to act on.
-  if (poller.holding_good_ms() == 0) {
-    givenergy_lv::map_to_datalayer(poller, datalayer.battery, user_selected_givenergy_lv_topup.daily_dV);
+  // nothing starts, as there is no battery data to act on. Nor does it run while the firmware is
+  // not 3022, when the mapping blocks both directions anyway.
+  if (poller.holding_good_ms() != 0) {
+    const givenergy_lv::Snapshot& hr = poller.holding();
+    topup_request = givenergy_lv::battery_requests_full(hr.hr15, hr.firmware);
+  }
+  if (poller.holding_good_ms() == 0 || givenergy_lv::unsupported_firmware(poller) != 0) {
+    charge_voltage = user_selected_givenergy_lv_topup.daily_dV;
+    givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage);
     return;
   }
   const givenergy_lv::Snapshot& hr = poller.holding();
-  topup_request = givenergy_lv::battery_requests_full(hr.hr15, hr.firmware);
-  const uint16_t charge_voltage_dV =
-      topup.tick(millis(), givenergy_lv::battery_full(poller), topup_request, hr.firmware, hr.voltage_cV / 10,
-                 user_selected_givenergy_lv_topup, battery_index);
-  givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage_dV);
+  charge_voltage = topup.tick(millis(), givenergy_lv::battery_full(poller), topup_request, hr.voltage_cV / 10,
+                              user_selected_givenergy_lv_topup, battery_index);
+  givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage, topup.charge_paused());
 }
 
 void GivEnergyLvBattery::transmit_rs485(unsigned long now_ms) {
@@ -90,8 +94,8 @@ void GivEnergyLvBattery::receive() {
     poller.on_bytes(buffer, len, now_ms);
   } while (len == sizeof(buffer));
 
-  if (poller.good_replies() != good_replies_seen) {
-    good_replies_seen = poller.good_replies();
+  if (poller.holding_good_ms() != holding_good_seen_ms) {
+    holding_good_seen_ms = poller.holding_good_ms();
     datalayer.battery.status.CAN_battery_still_alive = CAN_STILL_ALIVE;
   }
   if (poller.holding_good_ms() != 0) {

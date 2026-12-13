@@ -14,7 +14,8 @@ constexpr size_t MAX_REPLY_LEN = 61;  // FC3 reply to HR0..HR27
 constexpr uint8_t PACK_DEVICE = 1;    // the pack; 2 to 5 are empty slots
 constexpr uint8_t LAST_DEVICE = 5;
 constexpr uint16_t HOLDING_COUNT = 28;
-constexpr size_t SERIAL_LEN = 10;  // HR5 to HR9, and the start of IR block 1
+constexpr size_t SERIAL_LEN = 10;    // HR5 to HR9, and the start of IR block 1
+constexpr size_t EXCEPTION_LEN = 5;  // an exception reply: device, 0x80 | function, code, CRC
 
 // The three input-register blocks the inverter reads from each device.
 constexpr uint16_t BLOCK1_START = 0x00, BLOCK1_COUNT = 21;

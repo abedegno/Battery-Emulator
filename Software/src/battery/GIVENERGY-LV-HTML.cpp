@@ -8,6 +8,13 @@
 
 namespace {
 
+// A value in tenths, such as dV, with one decimal.
+String tenths(uint32_t value) {
+  char text[16];
+  snprintf(text, sizeof(text), "%lu.%lu", (unsigned long)(value / 10), (unsigned long)(value % 10));
+  return String(text);
+}
+
 // A value in hundredths, such as cA or cAh, with two decimals.
 String hundredths(int32_t value) {
   const unsigned long magnitude = value < 0 ? 0UL - (unsigned long)value : (unsigned long)value;
@@ -55,14 +62,15 @@ String GivEnergyLvHtmlRenderer::get_status_html() {
   CheckedHtml content;
   content.reserve(1500);
 
-  content += "<h4>Packs found: " + String(p.pack_count()) + "</h4>";
+  content += "<h4>Packs found: " + String(p.pack_count()) +
+             " (up to five packs are read, at device addresses 1 to 5; a sixth is not seen)</h4>";
   for (uint8_t device = 1; device <= givenergy_lv::LAST_DEVICE; device++) {
     const givenergy_lv::PackState& pack = p.pack(device);
     if (!pack.present) {
       continue;
     }
     content += "<h4>Pack " + String(device) + ": ";
-    if (!pack.complete) {
+    if (!pack.complete()) {
       content += "reading</h4>";
       continue;
     }
@@ -78,6 +86,13 @@ String GivEnergyLvHtmlRenderer::get_status_html() {
     content += "<h4>Waiting for the battery to answer</h4>";
   } else {
     const givenergy_lv::Snapshot& hr = p.holding();
+    content += "<h4>Stack firmware (HR13): " + String(hr.firmware) + "</h4>";
+    const uint16_t unsupported = givenergy_lv::unsupported_firmware(p);
+    if (unsupported != 0) {
+      content += "<h4>Firmware " + String(unsupported) +
+                 " is not supported: update every pack to firmware 3022. Charging and discharging are blocked "
+                 "until then.</h4>";
+    }
     content += "<h4>State of charge (HR21): " + String(hr.soc_pct) + " %</h4>";
     content += "<h4>Current limit (HR25): " + hundredths(hr.limit_cA) + " A</h4>";
     content += "<h4>Charge current limit (HR26): " + hundredths(hr.charge_limit_cA) + " A</h4>";
@@ -96,8 +111,9 @@ String GivEnergyLvHtmlRenderer::get_status_html() {
     content += battery.topup_requested() ? "yes</h4>" : "no</h4>";
   }
 
+  content += "<h4>Charge voltage sent: " + tenths(battery.charge_voltage_dV()) + " V</h4>";
   content += "<h4>Top-up: ";
-  content += state_text(battery.topup_state());
+  content += battery.topup_charge_paused() ? "charging paused after top-up" : state_text(battery.topup_state());
   content += "</h4><h4>Top-up reason: ";
   content += reason_text(battery.topup_reason());
   content += "</h4><h4>Hours since full: " + String(battery.topup_hours_since_full()) + "</h4>";

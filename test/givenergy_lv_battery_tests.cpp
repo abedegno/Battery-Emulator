@@ -5,6 +5,7 @@
 #include <deque>
 #include <regex>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "../Software/src/devboard/utils/events.h"
 #include "../Software/src/devboard/utils/types.h"
 #include "../Software/src/inverter/GIVENERGY-LV-FRAMES.h"
+#include "../Software/src/inverter/InverterProtocol.h"
 
 // Tests for the GivEnergy LV battery type: the class that runs the poller on Serial2. A fake
 // battery built from build_reply answers what the class writes to the harness's Serial2.
@@ -31,11 +33,11 @@ void fix_crc(std::vector<uint8_t>& frame) {
   frame[frame.size() - 1] = crc >> 8;
 }
 
-// The holding registers of a one pack stack: 3020 firmware, 52.48 V, 63 %, limits of 50 A and 80 A.
+// The holding registers of a one pack stack: 3022 firmware, 52.48 V, 63 %, limits of 50 A and 80 A.
 Snapshot holding_snapshot() {
   Snapshot s{};
   std::strcpy(s.serial, "pack000001");
-  s.firmware = 3020;
+  s.firmware = 3022;
   s.capacity_Ah = 100;
   s.status = 0x00CF;
   s.soc_pct = 63;
@@ -72,10 +74,9 @@ Snapshot pack_snapshot() {
   return s;
 }
 
-// A second pack: 3018 firmware, 300 cycles, 2.5 A out, cells 3301 to 3316 mV.
+// A second pack: 300 cycles, 2.5 A out, cells 3301 to 3316 mV.
 Snapshot second_pack_snapshot() {
   Snapshot s = pack_snapshot();
-  s.firmware = 3018;
   s.cycles = 300;
   s.current_mA = -2500;
   s.full_capacity_cAh = 9500;
@@ -96,6 +97,8 @@ Snapshot second_pack_snapshot() {
 class FakeBattery {
  public:
   bool answering = true;
+  // False leaves the holding reads unanswered while the block reads still are.
+  bool holding_answers = true;
   // HR15 as the battery sends it. The encoder always sends 0 there, so it is patched in.
   uint16_t hr15 = 0;
   uint8_t packs = 1;
@@ -119,6 +122,9 @@ class FakeBattery {
       }
       const uint8_t device = req[0];
       const bool holding_read = req[1] == 3;
+      if (holding_read && !holding_answers) {
+        continue;
+      }
       const bool is_pack = device <= packs;
       const uint16_t block_start = (req[2] << 8) | req[3];
       if (!holding_read && device == 2 && block_start != givenergy_lv::BLOCK1_START && !pack2_answers_blocks_2_and_3) {
@@ -153,6 +159,7 @@ class GivEnergyLvBatteryTest : public ::testing::Test {
  protected:
   void SetUp() override {
     datalayer = DataLayer();
+    init_events();
     reset_all_events();
     init_hal();  // a new HAL, so no pin is left allocated by an earlier test
     Serial2.rx_buffer.clear();
@@ -186,12 +193,58 @@ class GivEnergyLvBatteryTest : public ::testing::Test {
     }
   }
 
+  // As run, with an inverter that charges at constant voltage: whenever the battery allows charge
+  // current it holds the pack at the charge voltage sent; otherwise the pack relaxes by 0.1 V every
+  // five seconds down to rest_cV. Checks once a second that the pack never sits above the charge
+  // voltage.
+  void run_with_cv_inverter(GivEnergyLvBattery& battery, FakeBattery& fake, unsigned long ms, uint16_t rest_cV = 5300) {
+    for (unsigned long second = 0; second < ms / 1000; second++) {
+      run(battery, fake, 1000);
+      const uint16_t output_dV = datalayer.battery.info.max_design_voltage_dV;
+      if (datalayer.battery.status.max_charge_current_dA > 0) {
+        fake.holding.voltage_cV = output_dV * 10;
+      } else if (now_ % 5000 == 0 && fake.holding.voltage_cV >= rest_cV + 10) {
+        fake.holding.voltage_cV -= 10;
+      }
+      EXPECT_LE(datalayer.battery.status.voltage_dV, output_dV) << "at " << now_ << " ms";
+    }
+  }
+
+  // Runs a top-up asked for by the battery to the end of a one minute hold, with the inverter
+  // above. Returns with the hold just over.
+  void run_topup_to_the_end_of_its_hold(GivEnergyLvBattery& battery, FakeBattery& fake) {
+    user_selected_givenergy_lv_topup.hold_min = 1;
+    fake.hr15 = 0x0001;
+    run_with_cv_inverter(battery, fake, 10000);
+    ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+    ASSERT_EQ(datalayer.battery.info.max_design_voltage_dV, 568);
+    ASSERT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
+    fake.hr15 = 0;
+    fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+    for (int second = 0; second < 300 && battery.topup_state() != givenergy_lv::TopUpState::Holding; second++) {
+      run_with_cv_inverter(battery, fake, 1000);
+    }
+    ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
+    for (int second = 0; second < 300 && battery.topup_state() == givenergy_lv::TopUpState::Holding; second++) {
+      run_with_cv_inverter(battery, fake, 1000);
+      // Charge current is allowed through the hold.
+      if (battery.topup_state() == givenergy_lv::TopUpState::Holding) {
+        ASSERT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
+      }
+    }
+    ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Idle);
+  }
+
   unsigned long now_ = 1000;
 };
 
 }  // namespace
 
 TEST(GivEnergyLvBattery, AppearsInTheFactoryAndUsesRs485) {
+  EXPECT_STREQ(GivEnergyLvBattery::Name, "GivEnergy LV battery polled over RS485");
+  EXPECT_STRNE(GivEnergyLvBattery::Name, name_for_inverter_type(InverterProtocolType::GivEnergyLV485));
+  static_assert(!std::is_copy_constructible<GivEnergyLvBattery>::value, "the renderer holds a reference");
+  static_assert(!std::is_copy_assignable<GivEnergyLvBattery>::value, "the renderer holds a reference");
   EXPECT_TRUE(battery_type_uses_rs485(BatteryType::GivEnergyLv));
   EXPECT_STREQ(name_for_battery_type(BatteryType::GivEnergyLv), GivEnergyLvBattery::Name);
   EXPECT_FALSE(battery_supports_chemistry_selection(BatteryType::GivEnergyLv));
@@ -250,7 +303,8 @@ TEST_F(GivEnergyLvBatteryTest, PollsAndFillsTheDatalayer) {
   EXPECT_EQ(datalayer.battery.status.cell_min_voltage_mV, 3280);
   EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, givenergy_lv::PROVISIONAL_DAILY_DV);
   EXPECT_EQ(datalayer.battery.info.min_design_voltage_dV, givenergy_lv::MIN_DESIGN_VOLTAGE_DV);
-  EXPECT_EQ(datalayer.battery.status.CAN_battery_still_alive, CAN_STILL_ALIVE);
+  // Refreshed by each holding reply, every two seconds.
+  EXPECT_GE(datalayer.battery.status.CAN_battery_still_alive, CAN_STILL_ALIVE - 1);
 }
 
 TEST_F(GivEnergyLvBatteryTest, NoContactorClosingBeforeTheFirstHoldingReply) {
@@ -278,6 +332,27 @@ TEST_F(GivEnergyLvBatteryTest, AliveCounterFollowsReplies) {
   EXPECT_GT(after_silence, CAN_STILL_ALIVE - 12);
 
   fake.answering = true;
+  run(battery, fake, 3000);
+  EXPECT_GE(datalayer.battery.status.CAN_battery_still_alive, CAN_STILL_ALIVE - 1);
+}
+
+TEST_F(GivEnergyLvBatteryTest, AliveOnlyWhileTheHoldingReadsAreAnswered) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run(battery, fake, 5000);
+  ASSERT_EQ(datalayer.battery.status.CAN_battery_still_alive, CAN_STILL_ALIVE);
+
+  // Only the block reads are answered, so the state of charge, voltage and limits freeze.
+  fake.holding_answers = false;
+  const uint32_t good_before = battery.poller_state().good_replies();
+  run(battery, fake, 10000);
+  ASSERT_GT(battery.poller_state().good_replies(), good_before);
+  const uint8_t after = datalayer.battery.status.CAN_battery_still_alive;
+  EXPECT_LT(after, CAN_STILL_ALIVE - 8);
+  EXPECT_GT(after, CAN_STILL_ALIVE - 12);
+
+  fake.holding_answers = true;
   run(battery, fake, 3000);
   EXPECT_GE(datalayer.battery.status.CAN_battery_still_alive, CAN_STILL_ALIVE - 1);
 }
@@ -365,6 +440,160 @@ TEST_F(GivEnergyLvBatteryTest, OverVoltageAlarmCountsAsFull) {
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
 }
 
+// Ruling 19: firmware 3022 is required. Anything else blocks both directions and the top-up, raises
+// the error event and leaves the battery's data on show.
+static void expect_blocked(GivEnergyLvBattery& battery, uint16_t firmware) {
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 0);
+  EXPECT_EQ(datalayer.battery.status.max_charge_power_W, 0u);
+  EXPECT_EQ(datalayer.battery.status.max_discharge_power_W, 0u);
+  const EVENTS_STRUCT_TYPE* e = get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED);
+  EXPECT_EQ(e->state, EVENT_STATE_ACTIVE);
+  EXPECT_EQ(e->level, EVENT_LEVEL_ERROR);
+  EXPECT_EQ(e->data, firmware);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Idle);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 0);
+  EXPECT_EQ(datalayer.battery.status.real_soc, 6300);  // still read
+  const std::string page = battery.get_status_renderer().get_status_html().c_str();
+  EXPECT_NE(page.find("Firmware " + std::to_string(firmware) + " is not supported: update every pack to firmware 3022"),
+            std::string::npos)
+      << page;
+}
+
+static void expect_running(GivEnergyLvBattery& battery) {
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
+  EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 800);
+  EXPECT_GT(datalayer.battery.status.max_charge_power_W, 0u);
+  EXPECT_GT(datalayer.battery.status.max_discharge_power_W, 0u);
+  EXPECT_NE(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_ACTIVE);
+  const std::string page = battery.get_status_renderer().get_status_html().c_str();
+  EXPECT_EQ(page.find("is not supported"), std::string::npos) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, Firmware3022RunsNormallyWithTheTopUpCappedAt574) {
+  user_selected_givenergy_lv_topup.topup_dV = 574;
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.packs = 2;
+  run(battery, fake, 70000);  // past the first scan, so both packs are read
+  ASSERT_TRUE(battery.poller_state().pack(2).complete());
+  expect_running(battery);
+  fake.hr15 = 0x0001;
+  run(battery, fake, 5000);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 574);
+}
+
+TEST_F(GivEnergyLvBatteryTest, OlderStackFirmwareBlocks) {
+  for (uint16_t firmware : {3020, 4009}) {
+    SetUp();
+    GivEnergyLvBattery battery;
+    battery.setup();
+    FakeBattery fake;
+    fake.holding.firmware = firmware;
+    fake.pack.firmware = firmware;
+    fake.hr15 = 0x0001;  // the battery asks for a full charge, but no top-up may start
+    // Before the pack is read HR13 alone decides.
+    run(battery, fake, 1500);
+    ASSERT_FALSE(battery.poller_state().pack(1).complete());
+    expect_blocked(battery, firmware);
+    run(battery, fake, 10000);
+    ASSERT_TRUE(battery.poller_state().pack(1).complete());
+    expect_blocked(battery, firmware);
+    EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 560);
+  }
+}
+
+TEST_F(GivEnergyLvBatteryTest, OnePackOnOlderFirmwareBlocksOnceRead) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.packs = 2;
+  fake.pack2.firmware = 3020;
+  // Pack 2 is still being read: HR13 is 3022, so the stack runs.
+  run(battery, fake, 1500);
+  ASSERT_FALSE(battery.poller_state().pack(2).complete());
+  expect_running(battery);
+  run(battery, fake, 10000);
+  ASSERT_TRUE(battery.poller_state().pack(2).complete());
+  expect_blocked(battery, 3020);
+  const std::string page = battery.get_status_renderer().get_status_html().c_str();
+  EXPECT_NE(page.find("Pack 1: firmware 3022"), std::string::npos) << page;
+  EXPECT_NE(page.find("Pack 2: firmware 3020"), std::string::npos) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, UpdatingTo3022ClearsTheBlock) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.holding.firmware = 3020;
+  fake.pack.firmware = 3020;
+  run(battery, fake, 10000);
+  expect_blocked(battery, 3020);
+  fake.holding.firmware = 3022;
+  fake.pack.firmware = 3022;
+  run(battery, fake, 5000);
+  expect_running(battery);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_INACTIVE);
+  fake.hr15 = 0x0001;
+  run(battery, fake, 5000);
+  EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+}
+
+// Ruling 17: once a top-up's hold is over, the charge current limit is 0 while the charge voltage
+// is above the daily voltage, so a constant voltage inverter lets the pack relax and the step down
+// reaches the daily voltage. The discharge limit is untouched.
+TEST_F(GivEnergyLvBatteryTest, ChargingPausesAfterATopUpUntilTheDailyVoltage) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run_topup_to_the_end_of_its_hold(battery, fake);
+
+  int paused_seconds = 0;
+  bool page_checked = false;
+  int second = 0;
+  for (; second < 20 * 60 && datalayer.battery.info.max_design_voltage_dV > 560; second++) {
+    run_with_cv_inverter(battery, fake, 1000);
+    if (datalayer.battery.info.max_design_voltage_dV > 560) {
+      EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0) << "at second " << second;
+      EXPECT_EQ(datalayer.battery.status.max_charge_power_W, 0u) << "at second " << second;
+      EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 800);
+      paused_seconds++;
+      if (!page_checked) {
+        const std::string page = battery.get_status_renderer().get_status_html().c_str();
+        EXPECT_NE(page.find("charging paused after top-up"), std::string::npos) << page;
+        page_checked = true;
+      }
+    }
+  }
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 560);
+  EXPECT_GT(paused_seconds, 0);
+  EXPECT_LE(second, (568 - 560) * 60 + 60);
+  // The battery's own limit is back once the daily voltage is reached.
+  run_with_cv_inverter(battery, fake, 5000);
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
+  EXPECT_GT(datalayer.battery.status.max_charge_power_W, 0u);
+  const std::string page = battery.get_status_renderer().get_status_html().c_str();
+  EXPECT_EQ(page.find("charging paused"), std::string::npos) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, NewTopUpEndsTheChargingPause) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run_topup_to_the_end_of_its_hold(battery, fake);
+  run_with_cv_inverter(battery, fake, 3000);
+  ASSERT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
+  fake.hr15 = 0x0001;
+  run_with_cv_inverter(battery, fake, 5000);
+  // The pack still reads full, so the new top-up goes straight to its hold.
+  EXPECT_NE(battery.topup_state(), givenergy_lv::TopUpState::Idle);
+  EXPECT_FALSE(battery.topup_charge_paused());
+  EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
+  EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 568);
+}
+
 TEST_F(GivEnergyLvBatteryTest, NoTopUpWithoutBatteryData) {
   GivEnergyLvBattery battery;
   battery.setup();
@@ -417,12 +646,14 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageShowsEveryField) {
   EXPECT_TRUE(battery.get_status_renderer().renders_own_battery_data());
   const std::string page = status_page(battery);
   EXPECT_FALSE(battery.get_status_renderer().html_render_failed());
-  expect_contains(page, "Packs found: 2");
+  expect_contains(page, "Packs found: 2 (up to five packs are read, at device addresses 1 to 5; a sixth is not seen)");
+  expect_contains(page, "Stack firmware (HR13): 3022");
+  expect_contains(page, "Charge voltage sent: 56.0 V");
   expect_contains(page,
-                  "Pack 1: firmware 3020, 120 cycles, design capacity 100.00 Ah, full capacity 98.00 Ah, current "
+                  "Pack 1: firmware 3022, 120 cycles, design capacity 100.00 Ah, full capacity 98.00 Ah, current "
                   "15.00 A, cell min 3280 mV, cell max 3295 mV, state of charge 63 %");
   expect_contains(page,
-                  "Pack 2: firmware 3018, 300 cycles, design capacity 100.00 Ah, full capacity 95.00 Ah, current "
+                  "Pack 2: firmware 3022, 300 cycles, design capacity 100.00 Ah, full capacity 95.00 Ah, current "
                   "-2.50 A, cell min 3301 mV, cell max 3316 mV, state of charge 62 %");
   expect_contains(page, "State of charge (HR21): 63 %");
   expect_contains(page, "Current limit (HR25): 90.00 A");
@@ -459,6 +690,7 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageShowsTheRequestAndTheTopUp) {
   expect_contains(page, "Battery asks for a full charge: yes");
   expect_contains(page, "Top-up: charging");
   expect_contains(page, "Top-up reason: battery request");
+  expect_contains(page, "Charge voltage sent: 56.8 V");
   EXPECT_FALSE(has_serial_shape(page)) << page;
 
   fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
@@ -484,7 +716,7 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageShowsAnIncompletePackAsReading) {
   fake.pack2_answers_blocks_2_and_3 = false;
   run(battery, fake, 70000);
   ASSERT_TRUE(battery.poller_state().pack(2).present);
-  ASSERT_FALSE(battery.poller_state().pack(2).complete);
+  ASSERT_FALSE(battery.poller_state().pack(2).complete());
   const std::string page = status_page(battery);
   expect_contains(page, "Pack 2: reading");
   EXPECT_EQ(page.find("Pack 2: firmware"), std::string::npos);

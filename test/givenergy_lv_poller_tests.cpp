@@ -7,7 +7,9 @@
 #include <random>
 #include <vector>
 
+#include "../Software/src/battery/GIVENERGY-LV-MAPPING.h"
 #include "../Software/src/battery/GIVENERGY-LV-POLLER.h"
+#include "../Software/src/datalayer/datalayer.h"
 
 // Tests for the read-only poller that talks to a real GivEnergy LV battery. A fake battery built
 // from build_reply answers on a simulated RS485 line: the reply starts 38 ms after the request has
@@ -527,16 +529,16 @@ TEST(GivEnergyLvPoller, PackIsCompleteOnlyOnceBlocks2And3AreRead) {
       sim.step();
     }
     ASSERT_TRUE(sim.poller.pack(1).present);
-    EXPECT_FALSE(sim.poller.pack(1).complete);
-    while (!sim.poller.pack(1).complete && sim.t_ms() < 10000) {
+    EXPECT_FALSE(sim.poller.pack(1).complete());
+    while (!sim.poller.pack(1).complete() && sim.t_ms() < 10000) {
       sim.step();
     }
-    EXPECT_TRUE(sim.poller.pack(1).complete);
+    EXPECT_TRUE(sim.poller.pack(1).complete());
 
     sim.slots[1] = gone;
     sim.run_ms(givenergy_lv::SCAN_PERIOD_MS + givenergy_lv::PACK_STALE_MS);
     EXPECT_FALSE(sim.poller.pack(1).present);
-    EXPECT_FALSE(sim.poller.pack(1).complete);
+    EXPECT_FALSE(sim.poller.pack(1).complete());
 
     // Back again: incomplete until its blocks 2 and 3 have been read afresh.
     sim.slots[1] = Slot::Pack;
@@ -545,6 +547,77 @@ TEST(GivEnergyLvPoller, PackIsCompleteOnlyOnceBlocks2And3AreRead) {
       sim.step();
     }
     ASSERT_TRUE(sim.poller.pack(1).present);
-    EXPECT_FALSE(sim.poller.pack(1).complete);
+    EXPECT_FALSE(sim.poller.pack(1).complete());
   }
+}
+
+TEST(GivEnergyLvPoller, PackThatJoinsARunningStackIsFoundAndCounted) {
+  Sim sim;
+  sim.snaps[2] = pack_snapshot(512, 3333);
+  sim.snaps[2].current_mA = -2000;
+  sim.run_ms(10000);
+  ASSERT_EQ(sim.poller.pack_count(), 1);
+  ASSERT_TRUE(sim.poller.pack(1).complete());
+
+  sim.slots[2] = Slot::Pack;  // a second pack is connected
+  const uint64_t start = sim.t_ms();
+  while (!sim.poller.pack(2).present && sim.t_ms() - start < givenergy_lv::SCAN_PERIOD_MS + 10000) {
+    sim.step();
+  }
+  ASSERT_TRUE(sim.poller.pack(2).present);
+  EXPECT_LE(sim.t_ms() - start, givenergy_lv::SCAN_PERIOD_MS + 3000);
+  const uint64_t found = sim.t_ms();
+  while (!sim.poller.pack(2).complete() && sim.t_ms() - found < 10000) {
+    sim.step();
+  }
+  ASSERT_TRUE(sim.poller.pack(2).complete());
+  EXPECT_LE(sim.t_ms() - found, 4000u);
+
+  DATALAYER_BATTERY_TYPE battery;
+  givenergy_lv::map_to_datalayer(sim.poller, battery, 560);
+  EXPECT_EQ(battery.info.number_of_cells, 32);
+  EXPECT_EQ(battery.status.cell_voltages_mV[0], 3517);
+  EXPECT_EQ(battery.status.cell_voltages_mV[16], 3333);
+  EXPECT_EQ(battery.status.current_dA, (-105 - 2000) / 100);
+  EXPECT_EQ(sim.poller.bad_replies(), 0u);
+}
+
+TEST(GivEnergyLvPoller, PackThatReturnsIsReadAfreshBeforeItCounts) {
+  Sim sim;
+  sim.slots[2] = Slot::Pack;
+  sim.run_ms(10000);
+  ASSERT_TRUE(sim.poller.pack(2).complete());
+
+  sim.slots[2] = Slot::Empty;
+  const uint64_t start = sim.t_ms();
+  while (sim.poller.pack(2).present && sim.t_ms() - start < 10000) {
+    sim.step();
+  }
+  ASSERT_FALSE(sim.poller.pack(2).present);
+
+  // It comes back with new readings, which must be read before the pack counts again.
+  sim.snaps[2] = pack_snapshot(513, 3456);
+  sim.snaps[2].current_mA = -3000;
+  sim.slots[2] = Slot::Pack;
+  const uint64_t back = sim.t_ms();
+  while (!sim.poller.pack(2).present && sim.t_ms() - back < givenergy_lv::SCAN_PERIOD_MS + 10000) {
+    sim.step();
+  }
+  ASSERT_TRUE(sim.poller.pack(2).present);
+  DATALAYER_BATTERY_TYPE battery;
+  int incomplete_passes = 0;
+  while (!sim.poller.pack(2).complete() && sim.t_ms() - back < givenergy_lv::SCAN_PERIOD_MS + 20000) {
+    givenergy_lv::map_to_datalayer(sim.poller, battery, 560);
+    EXPECT_EQ(battery.info.number_of_cells, 16);
+    EXPECT_EQ(battery.status.current_dA, -105 / 100);
+    incomplete_passes++;
+    sim.step();
+  }
+  ASSERT_TRUE(sim.poller.pack(2).complete());
+  EXPECT_GT(incomplete_passes, 0);
+  givenergy_lv::map_to_datalayer(sim.poller, battery, 560);
+  EXPECT_EQ(battery.info.number_of_cells, 32);
+  EXPECT_EQ(battery.status.cell_voltages_mV[16], 3456);
+  EXPECT_EQ(battery.status.current_dA, (-105 - 3000) / 100);
+  EXPECT_EQ(sim.poller.pack(2).snap.cycles, 513);
 }

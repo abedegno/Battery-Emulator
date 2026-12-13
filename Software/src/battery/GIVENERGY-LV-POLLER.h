@@ -16,11 +16,22 @@ namespace givenergy_lv {
 constexpr unsigned long HOLDING_PERIOD_MS = 2000, BLOCK_GAP_MS = 250, SCAN_PERIOD_MS = 60000, REPLY_TIMEOUT_MS = 500,
                         SILENCE_AFTER_ERROR_MS = 125, PACK_STALE_MS = 30000;
 
+// The bits of PackState::blocks_read.
+constexpr uint8_t block_bit(uint8_t block) {
+  return static_cast<uint8_t>(1u << block);
+}
+constexpr uint8_t BLOCKS_2_AND_3 = block_bit(2) | block_bit(3);
+
 struct PackState {
   bool present;
-  bool complete;  // blocks 2 and 3 have both been read since the pack became present
+  uint8_t blocks_read;  // block_bit(n) set once block n has decoded since the pack became present
   unsigned long last_good_ms;
   Snapshot snap;  // snap holds blocks 1 to 3
+
+  bool has_block(uint8_t block) const { return (blocks_read & block_bit(block)) != 0; }
+  // Blocks 2 and 3 have both been read since the pack became present. Until then the pack's
+  // cells, capacities, current and firmware read 0.
+  bool complete() const { return (blocks_read & BLOCKS_2_AND_3) == BLOCKS_2_AND_3; }
 };
 
 class Poller {
@@ -32,6 +43,7 @@ class Poller {
   const Snapshot& holding() const { return holding_; }                // decoded HR0..HR27 of device 1 (the stack)
   unsigned long holding_good_ms() const { return holding_good_ms_; }  // 0 until the first good reply
   const PackState& pack(uint8_t device) const;                        // devices 1..LAST_DEVICE
+  const PackState* packs() const { return packs_; }                   // LAST_DEVICE entries, device 1 first
   uint8_t pack_count() const;                                         // present packs
   uint32_t good_replies() const { return good_; }
   uint32_t bad_replies() const { return bad_; }
@@ -49,7 +61,6 @@ class Poller {
   Snapshot holding_{};
   unsigned long holding_good_ms_ = 0;
   PackState packs_[LAST_DEVICE]{};
-  uint8_t blocks_read_[LAST_DEVICE]{};  // bit n set once block n has decoded since the pack became present
   uint32_t good_ = 0;
   uint32_t bad_ = 0;
 

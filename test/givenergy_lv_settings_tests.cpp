@@ -36,7 +36,7 @@ void expect_defaults(const TopUpSettings& s) {
 TEST(GivEnergyLvSettingsTest, KeysFitTheStore) {
   for (const char* key : {givenergy_lv::KEY_DAILY_DV, givenergy_lv::KEY_TOPUP_DV, givenergy_lv::KEY_EVERY_DAYS,
                           givenergy_lv::KEY_HOLD_MIN, givenergy_lv::KEY_LIMIT_H}) {
-    EXPECT_LT(std::string(key).size(), 15u) << key;
+    EXPECT_LE(std::string(key).size(), 15u) << key;  // the store's limit
   }
   EXPECT_STREQ(givenergy_lv::KEY_DAILY_DV, "GELVCVL");
   EXPECT_STREQ(givenergy_lv::KEY_TOPUP_DV, "GELVTOPV");

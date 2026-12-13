@@ -1,6 +1,8 @@
+#ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
 #include "GIVENERGY-LV-TOPUP.h"
 
 #include "../devboard/utils/events.h"
+#include "GIVENERGY-LV-MAPPING.h"
 
 namespace givenergy_lv {
 
@@ -11,13 +13,8 @@ constexpr uint32_t MINUTE_MS = 60UL * 1000UL, HOUR_MS = 60UL * MINUTE_MS;
 constexpr uint32_t RETRY_WAIT_MS = 24UL * HOUR_MS;
 // After a top-up the charge voltage comes down by 0.1 V at most this often.
 constexpr uint32_t STEP_DOWN_INTERVAL_MS = MINUTE_MS;
-// From this firmware the battery's pack over-voltage alarm sits higher, so the cap does too.
-constexpr uint16_t HIGHER_CAP_FIRMWARE = 3022;
-// Provisional: plan 3 sets these.
-constexpr uint16_t CAP_BELOW_3022_DV = 569, CAP_FROM_3022_DV = 574;
-
-// HR20 bit 2 and HR15 bit 0.
-constexpr uint16_t HR20_FULL = 0x0004, HR15_REQUEST = 0x0001;
+// HR15 bit 0.
+constexpr uint16_t HR15_REQUEST = 0x0001;
 
 uint16_t min16(uint16_t a, uint16_t b) {
   return a < b ? a : b;
@@ -25,16 +22,12 @@ uint16_t min16(uint16_t a, uint16_t b) {
 
 }  // namespace
 
-uint16_t topup_cap_dV(uint16_t hr13) {
-  return hr13 >= HIGHER_CAP_FIRMWARE ? CAP_FROM_3022_DV : CAP_BELOW_3022_DV;
-}
-
 bool pack_full(const PackState& p) {
-  return p.present && p.complete && p.snap.full_capacity_cAh > 0 && p.snap.remaining_cAh >= p.snap.full_capacity_cAh;
+  return p.present && p.complete() && p.snap.full_capacity_cAh > 0 && p.snap.remaining_cAh >= p.snap.full_capacity_cAh;
 }
 
 bool battery_full(uint16_t hr20, const PackState* packs, uint8_t count) {
-  if (hr20 & HR20_FULL) {
+  if (hr20 & ALARM_OVER_VOLTAGE) {
     return true;
   }
   for (uint8_t i = 0; i < count; i++) {
@@ -49,15 +42,7 @@ bool battery_full(const Poller& p) {
   if (p.holding_good_ms() == 0) {
     return false;
   }
-  if (p.holding().alarms & HR20_FULL) {
-    return true;
-  }
-  for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
-    if (pack_full(p.pack(device))) {
-      return true;
-    }
-  }
-  return false;
+  return battery_full(p.holding().alarms, p.packs(), LAST_DEVICE);
 }
 
 bool battery_requests_full(uint16_t hr15, uint16_t hr13) {
@@ -66,8 +51,8 @@ bool battery_requests_full(uint16_t hr15, uint16_t hr13) {
 
 // The lowest output that keeps the pack below it: max(daily_dV, pack_dV + 1), but no higher than
 // the top-up cap.
-uint16_t TopUp::floor_dV(const TopUpSettings& s, uint16_t pack_dV, uint16_t hr13) {
-  const uint32_t cap = topup_cap_dV(hr13);
+uint16_t TopUp::floor_dV(const TopUpSettings& s, uint16_t pack_dV) {
+  const uint32_t cap = TOPUP_CAP_DV;
   uint32_t v = static_cast<uint32_t>(pack_dV) + 1U;
   if (v > cap) {
     v = cap;
@@ -75,8 +60,8 @@ uint16_t TopUp::floor_dV(const TopUpSettings& s, uint16_t pack_dV, uint16_t hr13
   return v > s.daily_dV ? static_cast<uint16_t>(v) : s.daily_dV;
 }
 
-uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr13, uint16_t pack_dV,
-                     const TopUpSettings& s, uint8_t battery) {
+uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pack_dV, const TopUpSettings& s,
+                     uint8_t battery) {
   // Differences are taken in 32 bits, as millis() is on the board, so they survive its wrap.
   const uint32_t now = static_cast<uint32_t>(now_ms);
   if (!started_) {
@@ -84,7 +69,7 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
     hour_start_ms_ = now;
     // After a reboot during or just after a top-up the pack may still sit above the daily voltage,
     // so start above the pack and let the step down bring it to daily.
-    voltage_dV_ = floor_dV(s, pack_dV, hr13);
+    voltage_dV_ = floor_dV(s, pack_dV);
     last_step_ms_ = now;
   }
 
@@ -128,6 +113,7 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
       reason_ = TopUpReason::None;
       set_event(EVENT_TOPUP_END, 0, battery);
       last_step_ms_ = now;  // the first step down comes a minute after the end
+      charge_paused_ = true;
     } else if (state_ == TopUpState::Charging && now - topup_start_ms_ >= limit_ms) {
       set_event(EVENT_TOPUP_TIMEOUT, static_cast<int16_t>(reason_), battery);
       state_ = TopUpState::Idle;
@@ -154,12 +140,12 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
   }
 
   if (state_ != TopUpState::Idle) {
-    voltage_dV_ = min16(s.topup_dV, topup_cap_dV(hr13));
+    voltage_dV_ = min16(s.topup_dV, TOPUP_CAP_DV);
     last_step_ms_ = now;
   } else if (voltage_dV_ < s.daily_dV) {
     // The daily setting has been raised above the output: it goes up to the new daily voltage, or
     // above the pack if the pack is higher still.
-    voltage_dV_ = floor_dV(s, pack_dV, hr13);
+    voltage_dV_ = floor_dV(s, pack_dV);
     last_step_ms_ = now;
   } else if (voltage_dV_ > s.daily_dV && now - last_step_ms_ >= STEP_DOWN_INTERVAL_MS &&
              voltage_dV_ - 1U >= pack_dV + 1U) {
@@ -169,6 +155,10 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t hr1
     // rebound stays below it.
     voltage_dV_--;
     last_step_ms_ = now;
+  }
+  // The pause after a hold lasts until the daily voltage is reached; a new top-up ends it too.
+  if (state_ != TopUpState::Idle || voltage_dV_ <= s.daily_dV) {
+    charge_paused_ = false;
   }
   return voltage_dV_;
 }
@@ -188,3 +178,5 @@ uint32_t TopUp::hours_until_due(const TopUpSettings& s) const {
 }
 
 }  // namespace givenergy_lv
+
+#endif  // SMALL_FLASH_DEVICE
