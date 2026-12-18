@@ -73,14 +73,15 @@ class TopUp {
   void abandon(uint8_t battery = 1);
 
   TopUpState state() const { return state_; }
-  // True from the end of a top-up's hold while the charge voltage is still above the daily voltage.
-  // The battery then reports a charge current limit of 0, so an inverter that charges at constant
-  // voltage stops holding the pack at the top-up voltage, the pack relaxes and the step down can go
-  // on. The battery has reported full by then, so this only ends the top-up; it never raises a
-  // current. It ends when the charge voltage reaches the daily voltage, an hour after it began, or
-  // when a new top-up starts, whichever comes first. The hour bounds the solar lost after a top-up,
-  // as on a pack out of balance the voltage can take hours to come down. A full drop does not end
-  // it. A top-up that times out without reaching full does not pause charging.
+  // True from the end of a top-up's hold until the charge voltage is back at the daily voltage, an
+  // hour has passed or a new top-up starts, whichever comes first. The battery then reports a charge
+  // current limit of 0, so an inverter that charges at constant voltage stops holding the pack at
+  // the top-up voltage, the pack relaxes and the step down can go on. The hold only begins once the
+  // battery has reported full, so this only ends the top-up; it never raises a current. The hour
+  // bounds the solar lost after a top-up, as on a pack out of balance the voltage can take hours to
+  // come down. Whether full is still set does not matter: a full drop does not end the pause, and a
+  // hold whose full has gone by its end still pauses. A top-up that times out without reaching full
+  // does not pause charging.
   bool charge_paused() const { return charge_paused_; }
   TopUpReason reason() const { return reason_; }
   // Whole hours since the battery last reported full, or since boot: the count is kept in RAM only.

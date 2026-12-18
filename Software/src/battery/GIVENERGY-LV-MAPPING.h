@@ -96,9 +96,9 @@ uint16_t unsupported_firmware(const Poller& p);
 // sets the charge current limit to 0 (see TopUp::charge_paused). The state of charge is the packs'
 // remaining capacity over their full capacity (block 2), or HR21 until a pack has been read. full
 // comes from FullRule: it sets bms_reports_full and lifts the state of charge cap
-// (SOC_CAP_UNTIL_FULL_PPTT) to 100 %, and its protection hold raises EVENT_BATTERY_CAUTION. While unsupported_firmware is not 0, both current
-// limits are 0 and EVENT_BATTERY_FIRMWARE_UNSUPPORTED is raised; it clears once every firmware reads
-// 3022.
+// (SOC_CAP_UNTIL_FULL_PPTT) to 100 %, and its protection hold raises EVENT_BATTERY_CAUTION. While
+// unsupported_firmware is not 0, both current limits are 0 and EVENT_BATTERY_FIRMWARE_UNSUPPORTED is
+// raised; it clears once every firmware reads 3022.
 void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
                       bool charge_paused = false, const FullSignal& full = FullSignal());
 
