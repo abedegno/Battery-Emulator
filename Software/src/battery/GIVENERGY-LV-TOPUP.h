@@ -6,10 +6,11 @@
 // A GivEnergy LV battery only puts its state of charge right when it is charged to its own full
 // point; left at rest it drifts. The top-up controller raises the charge voltage sent to the
 // inverter now and then so that the battery reaches full: every few days without a full charge,
-// and whenever the battery asks for one. It only chooses the charge voltage, within a cap just above
-// the battery's own pack over-voltage alarm and below its protection. The battery's own limits still govern the current, with one
-// exception: once a top-up's hold is over, charge_paused reports a charge current limit of 0 until
-// the charge voltage is back at the daily voltage (see TopUp::charge_paused).
+// and whenever the battery asks for one. It only chooses the charge voltage, within a cap just
+// above the battery's own pack over-voltage alarm and below its protection. The battery's own
+// limits still govern the current, with one exception: once a top-up's hold is over,
+// charge_paused reports a charge current limit of 0 until the charge voltage is back at the daily
+// voltage (see TopUp::charge_paused).
 namespace givenergy_lv {
 
 // The daily charge voltage, 55.2 V: of the daily voltages tried against the battery's own firmware,

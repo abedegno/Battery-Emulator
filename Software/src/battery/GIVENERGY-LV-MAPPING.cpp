@@ -78,19 +78,28 @@ void FullRule::update(unsigned long now_ms, const Poller& p) {
   const bool bit2 = (hr.alarms & ALARM_OVER_VOLTAGE) != 0;
   const uint16_t switches = STATUS_DISCHARGE_SWITCH | STATUS_CHARGE_SWITCH;
   const bool closed = (hr.status & switches) == switches;
+  // Each minute is kept as a flag once it has passed, so a 32-bit difference that wraps after 49.7
+  // days cannot start it again.
   if (bit2 && closed) {
     if (!held_) {
       held_ = true;
+      held_long_enough_ = false;
       held_since_ms_ = now;
+    } else if (!held_long_enough_ && now - held_since_ms_ >= FULL_HOLD_MS) {
+      held_long_enough_ = true;
     }
   } else {
     held_ = false;
+    held_long_enough_ = false;
   }
-  if (now - first_good_ms_ < SETTLE_MS) {
+  if (!settled_ && now - first_good_ms_ >= SETTLE_MS) {
+    settled_ = true;
+  }
+  if (!settled_) {
     signal_ = FullSignal();
     return;
   }
-  signal_.full = every_pack_full(p) || (held_ && now - held_since_ms_ >= FULL_HOLD_MS);
+  signal_.full = every_pack_full(p) || held_long_enough_;
   signal_.protection_hold = bit2 && !closed && !pack_full(p.pack(PACK_DEVICE));
 }
 

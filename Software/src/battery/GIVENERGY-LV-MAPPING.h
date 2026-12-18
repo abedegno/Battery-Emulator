@@ -69,7 +69,9 @@ class FullRule {
  private:
   bool first_good_seen_ = false;
   uint32_t first_good_ms_ = 0;
-  bool held_ = false;  // HR20 bit 2 with both switches closed
+  bool settled_ = false;           // SETTLE_MS have passed since the first good holding reply
+  bool held_ = false;              // HR20 bit 2 with both switches closed
+  bool held_long_enough_ = false;  // ... for FULL_HOLD_MS
   uint32_t held_since_ms_ = 0;
   FullSignal signal_;
 };

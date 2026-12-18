@@ -701,3 +701,18 @@ TEST(GivEnergyLvFullRule, MappingFollowsTheRule) {
   EXPECT_FALSE(battery.status.bms_reports_full);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_ACTIVE);
 }
+
+// millis() is 32 bits on the board and wraps every 49.7 days. Neither minute may start again then:
+// a battery that is full through HR20 bit 2 stays full across the wrap.
+TEST(GivEnergyLvFullRule, MinutesSurviveTheMillisWrap) {
+  RuleStack stack(0);
+  stack.holding.alarms = 0x04;
+  const unsigned long first = stack.run_from_first_reply(70000);
+  ASSERT_TRUE(stack.full());
+  // One update a minute for the next 50 days, with HR20 bit 2 held throughout.
+  constexpr unsigned long WRAP_MS = 1UL << 32;
+  for (unsigned long t = first + 120000; t <= first + WRAP_MS + 3600000; t += 60000) {
+    stack.rule.update(t, stack.poller);
+    ASSERT_TRUE(stack.full()) << "at " << t - first << " ms";
+  }
+}
