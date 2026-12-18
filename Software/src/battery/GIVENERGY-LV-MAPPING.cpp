@@ -134,12 +134,6 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   // The holding registers belong to the stack: device 1 answers for every pack behind it.
   const Snapshot& hr = p.holding();
   battery.status.voltage_dV = hr.voltage_cV / 10;
-  // HR21 reads 100 % before the battery's own full point. Held below 100 % until it reports full,
-  // so that the inverter goes on charging until it does.
-  const uint32_t soc_pptt = static_cast<uint32_t>(hr.soc_pct) * 100;
-  battery.status.real_soc = full.full                            ? 10000
-                            : soc_pptt > SOC_CAP_UNTIL_FULL_PPTT ? SOC_CAP_UNTIL_FULL_PPTT
-                                                                 : static_cast<uint16_t>(soc_pptt);
 
   // Any firmware other than 3022 blocks both directions until the battery has been updated.
   const uint16_t unsupported = unsupported_firmware(p);
@@ -211,6 +205,20 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
     update_min_max(s.temp_min_dC, temp_min_dC, temp_max_dC);
     update_min_max(s.temp_max_dC, temp_min_dC, temp_max_dC);
   }
+
+  // The state of charge is the stack's real charge: the packs' remaining capacity over their full
+  // capacity, from block 2. HR21 is only the battery's display figure, stretched per model so that
+  // part of the pack goes unused, and in a stack a plain mean of the packs. Until a pack has been
+  // fully read the full capacity sum is 0, so HR21 stands in and the state of charge does not read
+  // 0 % at start-up. Either way it is held below 100 % until the battery reports full, so that the
+  // inverter goes on charging until it does.
+  uint32_t soc_pptt = static_cast<uint32_t>(hr.soc_pct) * 100;
+  if (full_cAh != 0) {
+    soc_pptt = static_cast<uint32_t>((remaining_cAh > full_cAh ? full_cAh : remaining_cAh) * 10000 / full_cAh);
+  }
+  battery.status.real_soc = full.full                            ? 10000
+                            : soc_pptt > SOC_CAP_UNTIL_FULL_PPTT ? SOC_CAP_UNTIL_FULL_PPTT
+                                                                 : static_cast<uint16_t>(soc_pptt);
 
   battery.info.number_of_cells = cells;
   if (cells == 0) {

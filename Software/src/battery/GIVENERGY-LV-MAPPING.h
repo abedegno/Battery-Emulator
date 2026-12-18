@@ -28,9 +28,8 @@ constexpr uint16_t ALARM_OVER_CURRENT = 0x0001, ALARM_SHORT_CIRCUIT = 0x0002, AL
 // pack_coordination.c:109-112).
 constexpr uint16_t STATUS_DISCHARGE_SWITCH = 0x0040, STATUS_CHARGE_SWITCH = 0x0080;
 
-// The battery's state of charge reads no higher than this until it reports full (see FullRule).
-// HR21 reaches 100 % before the battery's own full point, and the inverter stops charging at 100 %,
-// so without the cap a top-up could never reach full.
+// The state of charge reads no higher than this until the battery reports full (see FullRule).
+// The inverter stops charging at 100 %, so without the cap a top-up could never reach full.
 constexpr uint16_t SOC_CAP_UNTIL_FULL_PPTT = 9900;
 
 // True for a pack present and fully read whose remaining capacity has reached its full capacity:
@@ -86,9 +85,10 @@ uint16_t unsupported_firmware(const Poller& p);
 
 // Fills battery from the poller. charge_voltage_dV goes out as max_design_voltage_dV, which the
 // inverter protocols send as the charge voltage; the battery itself reports none. charge_paused
-// sets the charge current limit to 0 (see TopUp::charge_paused). full comes from FullRule: it sets
-// bms_reports_full and lifts the state of charge cap (SOC_CAP_UNTIL_FULL_PPTT) to 100 %, and its
-// protection hold raises EVENT_BATTERY_CAUTION. While unsupported_firmware is not 0, both current
+// sets the charge current limit to 0 (see TopUp::charge_paused). The state of charge is the packs'
+// remaining capacity over their full capacity (block 2), or HR21 until a pack has been read. full
+// comes from FullRule: it sets bms_reports_full and lifts the state of charge cap
+// (SOC_CAP_UNTIL_FULL_PPTT) to 100 %, and its protection hold raises EVENT_BATTERY_CAUTION. While unsupported_firmware is not 0, both current
 // limits are 0 and EVENT_BATTERY_FIRMWARE_UNSUPPORTED is raised; it clears once every firmware reads
 // 3022.
 void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,

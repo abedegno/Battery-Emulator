@@ -127,10 +127,9 @@ TEST(GivEnergyLvMapping, DischargeCurrentIsNegative) {
   EXPECT_EQ(m.battery.status.current_dA, -123);
 }
 
-TEST(GivEnergyLvMapping, VoltageAndSocFromHoldingRegisters) {
+TEST(GivEnergyLvMapping, VoltageFromHoldingRegisters) {
   Mapped m(holding_snapshot(), {pack_snapshot(0, 3300)});
   EXPECT_EQ(m.battery.status.voltage_dV, 561);
-  EXPECT_EQ(m.battery.status.real_soc, 9700);
   EXPECT_EQ(m.battery.info.chemistry, battery_chemistry_enum::LFP);
 }
 
@@ -215,12 +214,39 @@ TEST(GivEnergyLvMapping, FullComesFromTheFullRuleAndEmptyFromHr20Bit3) {
   EXPECT_TRUE(empty.battery.status.bms_reports_empty);
 }
 
-// HR21 reads 100 % before the battery's own full point, so the state of charge is held at
-// 99.00 % until the battery reports full, and is 100 % while it does.
+// The state of charge is the packs' remaining capacity over their full capacity from block 2, not
+// HR21. HR21 is set to 30 % in these tests to show it is not used.
+static Snapshot pack_at(uint16_t full_cAh, uint16_t remaining_cAh) {
+  Snapshot s = pack_snapshot(0, 3300);
+  s.full_capacity_cAh = full_cAh;
+  s.remaining_cAh = remaining_cAh;
+  return s;
+}
+
+TEST(GivEnergyLvMapping, StateOfChargeIsTheRemainingCapacity) {
+  Snapshot holding = holding_snapshot();
+  holding.soc_pct = 30;
+  Mapped m(holding, {pack_at(16000, 8000)});
+  EXPECT_EQ(m.battery.status.real_soc, 5000);
+}
+
+// In a stack it is the sum of remaining over the sum of full, so a big pack counts for more. HR21
+// would be the plain mean, 50 %.
+TEST(GivEnergyLvMapping, StateOfChargeOfAMixedStackIsWeightedByCapacity) {
+  Snapshot holding = holding_snapshot();
+  holding.soc_pct = 50;
+  Mapped m(holding, {pack_at(16000, 14400), pack_at(5000, 500)});
+  ASSERT_EQ(m.poller.pack_count(), 2);
+  // (144.00 + 5.00) / (160.00 + 50.00) = 70.95 %
+  EXPECT_EQ(m.battery.status.real_soc, 7095);
+}
+
+// The state of charge is held at 99.00 % until the battery reports full, and is 100 % while it
+// does, so that the inverter goes on charging until the battery's own full point.
 TEST(GivEnergyLvMapping, StateOfChargeHeldAt99UntilFull) {
   Snapshot holding = holding_snapshot();
   holding.soc_pct = 100;
-  Mapped m(holding, {pack_snapshot(0, 3300)});
+  Mapped m(holding, {pack_at(16000, 15990)});  // 99.93 %
   EXPECT_EQ(m.battery.status.real_soc, 9900);
   givenergy_lv::FullSignal full;
   full.full = true;
@@ -229,14 +255,42 @@ TEST(GivEnergyLvMapping, StateOfChargeHeldAt99UntilFull) {
   givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
   EXPECT_EQ(m.battery.status.real_soc, 9900);
 
-  holding.soc_pct = 99;
-  Mapped at99(holding, {pack_snapshot(0, 3300)});
+  Mapped at99(holding, {pack_at(16000, 15840)});  // exactly 99.00 %
   EXPECT_EQ(at99.battery.status.real_soc, 9900);
-  holding.soc_pct = 98;  // below the cap, a full signal still gives 100 %
-  Mapped at98(holding, {pack_snapshot(0, 3300)});
+  Mapped at98(holding, {pack_at(16000, 15680)});  // 98.00 %: below the cap, full still gives 100 %
   EXPECT_EQ(at98.battery.status.real_soc, 9800);
   givenergy_lv::map_to_datalayer(at98.poller, at98.battery, 560, false, full);
   EXPECT_EQ(at98.battery.status.real_soc, 10000);
+}
+
+// A remaining capacity above the full capacity counts as full capacity, and still reads 99.00 %
+// without the full signal.
+TEST(GivEnergyLvMapping, StateOfChargeRemainingAboveFullIsClamped) {
+  Snapshot holding = holding_snapshot();
+  holding.soc_pct = 100;
+  Mapped m(holding, {pack_at(16000, 16500)});
+  EXPECT_EQ(m.battery.status.real_soc, 9900);
+  givenergy_lv::FullSignal full;
+  full.full = true;
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, full);
+  EXPECT_EQ(m.battery.status.real_soc, 10000);
+}
+
+// With no full capacity to divide by, HR21 stands in, capped the same way.
+TEST(GivEnergyLvMapping, StateOfChargeFallsBackToHr21WithoutFullCapacity) {
+  Snapshot holding = holding_snapshot();
+  holding.soc_pct = 42;
+  Mapped m(holding, {pack_at(0, 0)});
+  ASSERT_EQ(m.battery.info.number_of_cells, 16);
+  EXPECT_EQ(m.battery.status.real_soc, 4200);
+
+  holding.soc_pct = 100;
+  Mapped high(holding, {pack_at(0, 0)});
+  EXPECT_EQ(high.battery.status.real_soc, 9900);
+  givenergy_lv::FullSignal full;
+  full.full = true;
+  givenergy_lv::map_to_datalayer(high.poller, high.battery, 560, false, full);
+  EXPECT_EQ(high.battery.status.real_soc, 10000);
 }
 
 TEST(GivEnergyLvMapping, ProtectionHoldRaisesCautionWithBit2) {
@@ -272,7 +326,7 @@ TEST(GivEnergyLvMapping, UnsupportedFirmwareBlocksWithAnErrorRaisedOnce) {
   EXPECT_EQ(m.battery.status.max_discharge_current_dA, 0);
   EXPECT_EQ(m.battery.status.max_charge_power_W, 0u);
   EXPECT_EQ(m.battery.status.max_discharge_power_W, 0u);
-  EXPECT_EQ(m.battery.status.real_soc, 9700);  // still read
+  EXPECT_EQ(m.battery.status.real_soc, 9654);  // still read: 142.56 Ah of 147.66 Ah
   EXPECT_EQ(m.battery.info.number_of_cells, 16);
 }
 
@@ -368,7 +422,7 @@ TEST(GivEnergyLvMapping, NoPackYetUsesHoldingRegisters) {
   givenergy_lv::map_to_datalayer(p, b, 560);
   EXPECT_EQ(b.status.current_dA, 200);
   EXPECT_EQ(b.status.voltage_dV, 561);
-  EXPECT_EQ(b.status.real_soc, 9700);
+  EXPECT_EQ(b.status.real_soc, 9700);  // HR21, as no pack's capacities are known yet
   EXPECT_EQ(b.status.max_charge_current_dA, 32);
   EXPECT_EQ(b.status.max_discharge_current_dA, 800);
   EXPECT_EQ(b.info.number_of_cells, 0);
@@ -682,7 +736,7 @@ TEST(GivEnergyLvFullRule, MappingFollowsTheRule) {
   init_events();
   reset_all_events();
   RuleStack stack(1);
-  stack.holding.soc_pct = 100;
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 10;  // 99.93 %
   stack.run_from_first_reply(70000);
   DATALAYER_BATTERY_TYPE battery;
   givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());

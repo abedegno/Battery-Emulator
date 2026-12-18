@@ -438,10 +438,10 @@ TEST_F(GivEnergyLvBatteryTest, OverVoltageAlarmWithBothSwitchesClosedCountsAsFul
   battery.setup();
   FakeBattery fake;
   fake.hr15 = 0x0001;
-  fake.holding.soc_pct = 100;
+  fake.pack.remaining_cAh = fake.pack.full_capacity_cAh - 10;  // 99.90 %
   run(battery, fake, 70000);
   ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
-  EXPECT_EQ(datalayer.battery.status.real_soc, 9900);  // HR21 100 % is held at 99 % until full
+  EXPECT_EQ(datalayer.battery.status.real_soc, 9900);  // held at 99 % until full
   fake.holding.alarms = 0x0004;
   run(battery, fake, 55000);
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
@@ -480,7 +480,8 @@ TEST_F(GivEnergyLvBatteryTest, BootBit2IsNotFull) {
 
 // Ruling 19: firmware 3022 is required. Anything else blocks both directions and the top-up, raises
 // the error event and leaves the battery's data on show.
-static void expect_blocked(GivEnergyLvBattery& battery, uint16_t firmware) {
+// soc_pptt: the state of charge still read, 63 % for the one pack.
+static void expect_blocked(GivEnergyLvBattery& battery, uint16_t firmware, uint16_t soc_pptt = 6300) {
   EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 0);
   EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 0);
   EXPECT_EQ(datalayer.battery.status.max_charge_power_W, 0u);
@@ -491,7 +492,7 @@ static void expect_blocked(GivEnergyLvBattery& battery, uint16_t firmware) {
   EXPECT_EQ(e->data, firmware);
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Idle);
   EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 0);
-  EXPECT_EQ(datalayer.battery.status.real_soc, 6300);  // still read
+  EXPECT_EQ(datalayer.battery.status.real_soc, soc_pptt);  // still read
   const std::string page = battery.get_status_renderer().get_status_html().c_str();
   EXPECT_NE(page.find("Firmware " + std::to_string(firmware) + " is not supported: update every pack to firmware 3022"),
             std::string::npos)
@@ -555,7 +556,7 @@ TEST_F(GivEnergyLvBatteryTest, OnePackOnOlderFirmwareBlocksOnceRead) {
   expect_running(battery);
   run(battery, fake, 10000);
   ASSERT_TRUE(battery.poller_state().pack(2).complete());
-  expect_blocked(battery, 3020);
+  expect_blocked(battery, 3020, 6250);  // 120.64 Ah of 193.00 Ah over the two packs
   const std::string page = battery.get_status_renderer().get_status_html().c_str();
   EXPECT_NE(page.find("Pack 1: firmware 3022"), std::string::npos) << page;
   EXPECT_NE(page.find("Pack 2: firmware 3020"), std::string::npos) << page;
