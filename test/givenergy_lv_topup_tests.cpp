@@ -460,111 +460,32 @@ TEST_F(GivEnergyLvTopUpTest, NewTopUpEndsTheChargingPause) {
   EXPECT_FALSE(t.charge_paused());
 }
 
-// Once full has been clear for a minute without a break, for example because the house has drawn
-// on the battery, the pause ends, even with the voltage sent still above the daily voltage. A later
-// full does not start it again. The pack is held at the top-up voltage so the step down cannot end
-// it.
-TEST_F(GivEnergyLvTopUpTest, ChargingPauseEndsOnceFullHasBeenClearForAMinute) {
+// A full drop alone does not end the pause: the pause only stops charging, so a discharge never
+// waited on it, and right after the latch the count settles one below full. With full clear and the
+// pack held at the top-up voltage, so the voltage sent cannot step down, the pause still lasts
+// exactly an hour.
+TEST_F(GivEnergyLvTopUpTest, FullDropDoesNotEndTheChargingPause) {
   complete_topup(568);
   ASSERT_TRUE(t.charge_paused());
-  run_until(now_ + 10 * MINUTE_MS, true, false, 568);
-  ASSERT_TRUE(t.charge_paused());
-  now_ += SECOND_MS;
-  const unsigned long clear_ms = now_;
-  tick(false, false, 568);  // full goes clear here
-  EXPECT_EQ(run_until(clear_ms + MINUTE_MS - SECOND_MS, false, false, 568), 568);
-  EXPECT_TRUE(t.charge_paused());  // clear for 59 s
-  now_ += SECOND_MS;
-  EXPECT_EQ(tick(false, false, 568), 568);
-  EXPECT_FALSE(t.charge_paused());  // clear for 60 s
-  run_until(now_ + 10 * MINUTE_MS, true, false, 568);
-  EXPECT_FALSE(t.charge_paused());
-}
-
-// The count settling one below full right after the latch is not a discharge: full clear for
-// 59 s and then back leaves the pause on.
-TEST_F(GivEnergyLvTopUpTest, FullClearForLessThanAMinuteKeepsThePause) {
-  complete_topup(568);
-  now_ += SECOND_MS;
-  const unsigned long clear_ms = now_;
-  tick(false, false, 568);
-  run_until(clear_ms + MINUTE_MS - SECOND_MS, false, false, 568);
-  ASSERT_TRUE(t.charge_paused());
-  now_ += SECOND_MS;
-  tick(true, false, 568);  // back after 59 s clear
-  EXPECT_TRUE(t.charge_paused());
-  run_until(now_ + 10 * MINUTE_MS, true, false, 568);
-  EXPECT_TRUE(t.charge_paused());
-}
-
-// After a blip the wait starts again: a 30 s blip, full back for a while, then a drop that lasts
-// ends the pause 60 s after the later drop began, not the first.
-TEST_F(GivEnergyLvTopUpTest, BlipThenALaterDropEndsThePauseAtTheLaterOne) {
-  complete_topup(568);
-  run_until(now_ + 30 * SECOND_MS, false, false, 568);  // the blip
+  const unsigned long pause_start_ms = now_;
+  run_until(now_ + 30 * SECOND_MS, false, false, 568);  // the settle blip
   run_until(now_ + 5 * MINUTE_MS, true, false, 568);
-  ASSERT_TRUE(t.charge_paused());
-  now_ += SECOND_MS;
-  const unsigned long clear_ms = now_;
-  tick(false, false, 568);
-  run_until(clear_ms + MINUTE_MS - SECOND_MS, false, false, 568);
-  EXPECT_TRUE(t.charge_paused());
+  EXPECT_EQ(run_until(pause_start_ms + HOUR_MS - SECOND_MS, false, false, 568), 568);
+  EXPECT_TRUE(t.charge_paused());  // full clear for over 50 minutes
   now_ += SECOND_MS;
   tick(false, false, 568);
   EXPECT_FALSE(t.charge_paused());
 }
 
-// Full already clear at the end of the hold: the minute is counted from when it went clear, during
-// the hold. Clear for the whole hold, the pause ends on the tick it would begin, so there is none.
-// Clear for only the last 30 s of the hold, the pause lasts the remaining 30 s.
-TEST_F(GivEnergyLvTopUpTest, FullClearBeforeTheEndOfTheHoldCountsTowardTheMinute) {
+// A hold whose full has gone by its end still pauses charging.
+TEST_F(GivEnergyLvTopUpTest, ChargingPausesEvenWhenFullHasGoneByTheEndOfTheHold) {
   tick(false, true, 568);
   now_ += SECOND_MS;
   tick(true, true, 568);
   ASSERT_EQ(t.state(), TopUpState::Holding);
   run_until(now_ + 30 * MINUTE_MS, false, true, 568);
   ASSERT_EQ(t.state(), TopUpState::Idle);
-  EXPECT_FALSE(t.charge_paused());
-
-  TopUp late;
-  t = late;
-  now_ += SECOND_MS;
-  tick(false, true, 568);
-  now_ += SECOND_MS;
-  const unsigned long hold_start_ms = now_;
-  tick(true, true, 568);
-  ASSERT_EQ(t.state(), TopUpState::Holding);
-  run_until(hold_start_ms + 30 * MINUTE_MS - 31 * SECOND_MS, true, true, 568);  // clear from 30 s before the end
-  run_until(hold_start_ms + 30 * MINUTE_MS, false, true, 568);
-  ASSERT_EQ(t.state(), TopUpState::Idle);
   EXPECT_TRUE(t.charge_paused());
-  run_until(now_ + 29 * SECOND_MS, false, true, 568);
-  EXPECT_TRUE(t.charge_paused());
-  now_ += SECOND_MS;
-  tick(false, true, 568);
-  EXPECT_FALSE(t.charge_paused());
-}
-
-// Full goes clear 20 s before the 32-bit millis() wraps, and the pause still ends exactly a minute
-// later.
-TEST_F(GivEnergyLvTopUpTest, FullClearMinuteSurvivesTheMillisWrap) {
-  // A request starts the top-up on the first tick, full comes a second later and the hold ends 30
-  // minutes after that, at 1801 s. Full goes clear 10 minutes later.
-  const unsigned long clear_at_ms = 1801 * SECOND_MS + 10 * MINUTE_MS;
-  const uint32_t base = static_cast<uint32_t>(0x100000000ULL - 20 * SECOND_MS - clear_at_ms);
-  unsigned long paused_from = 0, paused_until = 0;
-  for (unsigned long elapsed = 0; elapsed <= HOUR_MS; elapsed += SECOND_MS) {
-    const unsigned long board_ms = static_cast<uint32_t>(base + elapsed);
-    t.tick(board_ms, elapsed > 0 && elapsed < clear_at_ms, true, 568, s);
-    if (t.charge_paused() && paused_from == 0) {
-      paused_from = elapsed;
-    }
-    if (!t.charge_paused() && paused_from != 0 && paused_until == 0) {
-      paused_until = elapsed;
-    }
-  }
-  EXPECT_EQ(paused_from, 1801 * SECOND_MS);
-  EXPECT_EQ(paused_until, clear_at_ms + MINUTE_MS);
 }
 
 // With full still set and the pack held at the top-up voltage, so the voltage sent cannot step
