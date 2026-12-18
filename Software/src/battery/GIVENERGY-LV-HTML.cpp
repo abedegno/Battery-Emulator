@@ -90,8 +90,8 @@ String GivEnergyLvHtmlRenderer::get_status_html() {
     const uint16_t unsupported = givenergy_lv::unsupported_firmware(p);
     if (unsupported != 0) {
       content += "<h4>Firmware " + String(unsupported) +
-                 " is not supported: update every pack to firmware 3022. Charging and discharging are blocked "
-                 "until then.</h4>";
+                 " is not supported: update every pack to firmware 3022 from a USB stick (BMS_ARM.bin). "
+                 "Charging and discharging are blocked until then.</h4>";
     }
     content += "<h4>State of charge (HR21): " + String(hr.soc_pct) + " %</h4>";
     content += "<h4>Current limit (HR25): " + hundredths(hr.limit_cA) + " A</h4>";
