@@ -1768,7 +1768,9 @@ static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
           voltage is capped at 57.6 V: just above the pack over-voltage alarm of firmware 3022 (57.5 V), which
           puts its count at full, and below its pack protection (58.0 V). A top-up also starts
           whenever the battery asks for a full charge. The battery's own limits set the charge current, except
-          that charging pauses after a top-up until the charge voltage is back at the daily voltage.</p>
+          that charging pauses after a top-up until the charge voltage is back at the daily voltage. The SoC
+          window's maximum (SOC max percentage) must be 100 % for the top-up and the full point to work: with a
+          lower maximum, the inverter stops charging before the battery reaches its full point.</p>
         </div>
 )rawliteral"
 #else

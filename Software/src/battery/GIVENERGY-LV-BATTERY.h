@@ -14,8 +14,8 @@
 // packs are read at device addresses 1 to 5, so a sixth pack is not seen. It only ever sends read
 // requests, so it never changes anything in the battery. The current limits it reports come from
 // the battery itself, except that both are 0 while any pack runs firmware other than 3022, which is
-// required, and the charge limit is 0 for the few minutes after a top-up while the charge voltage
-// steps back down. The battery switches its own MOSFETs.
+// required, and the charge limit is 0 after a top-up until the charge voltage has stepped back down
+// to the daily voltage. The battery switches its own MOSFETs.
 //
 // The 60 second pack scan, and the 56.0 V daily charge voltage the defaults started from, were taken
 // from givbridge (open-giv/givbridge, MIT licence), with thanks.
