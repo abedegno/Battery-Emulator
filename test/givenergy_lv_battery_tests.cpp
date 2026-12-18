@@ -221,6 +221,7 @@ class GivEnergyLvBatteryTest : public ::testing::Test {
     ASSERT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
     fake.hr15 = 0;
     fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+    fake.pack.block2_word32 = 0x0100;  // the battery's own full latch
     for (int second = 0; second < 300 && battery.topup_state() != givenergy_lv::TopUpState::Holding; second++) {
       run_with_cv_inverter(battery, fake, 1000);
     }
@@ -404,9 +405,10 @@ TEST_F(GivEnergyLvBatteryTest, ChargeVoltageComesFromTheTopUp) {
   EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 576);
   EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
 
-  // The pack's remaining capacity reaches its full capacity: the latch counts as full, once the
-  // first minute after the battery first answered is over.
+  // The pack's full latch sets: it counts as full once the first minute after the battery first
+  // answered is over.
   fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+  fake.pack.block2_word32 = 0x0100;
   run(battery, fake, 5000);
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
   run(battery, fake, 50000);
@@ -788,8 +790,10 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageShowsTheRequestAndTheTopUp) {
   EXPECT_FALSE(has_serial_shape(page)) << page;
 
   fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+  fake.pack.block2_word32 = 0x0100;
   fake.pack2.remaining_cAh = fake.pack2.full_capacity_cAh;  // full needs every pack
-  run(battery, fake, 60000);                                // nothing counts as full in the first minute
+  fake.pack2.block2_word32 = 0x0100;
+  run(battery, fake, 60000);  // nothing counts as full in the first minute
   ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
   expect_contains(status_page(battery), "Top-up: holding at full");
 }

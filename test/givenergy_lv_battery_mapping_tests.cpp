@@ -586,7 +586,16 @@ struct RuleStack {
     return first;
   }
 
-  void latch(size_t index) { packs[index].remaining_cAh = packs[index].full_capacity_cAh; }
+  // The battery's own full latch: the count at full and bit 0 of capacity_latch_flags set.
+  void latch(size_t index) {
+    packs[index].remaining_cAh = packs[index].full_capacity_cAh;
+    packs[index].block2_word32 |= 0x0100;
+  }
+  // The latch bit clears once the pack has discharged to 98 % with its cells at 3350 mV or less.
+  void unlatch(size_t index) {
+    packs[index].remaining_cAh = packs[index].full_capacity_cAh * 98 / 100;
+    packs[index].block2_word32 &= 0x00FF;
+  }
   bool full() const { return rule.signal().full; }
   bool hold() const { return rule.signal().protection_hold; }
 };
@@ -633,8 +642,64 @@ TEST(GivEnergyLvFullRule, Block2LatchIsFullAtOnce) {
   stack.latch(0);
   stack.run_ms(5000);
   EXPECT_TRUE(stack.full());
-  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 1;  // the count settles a step below
+  // The count settling a step below full does not end it while the latch bit is set.
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 1;
   stack.run_ms(5000);
+  EXPECT_TRUE(stack.full());
+  stack.unlatch(0);
+  stack.run_ms(5000);
+  EXPECT_FALSE(stack.full());
+}
+
+// The latch bit alone is full, with the count below full.
+TEST(GivEnergyLvFullRule, LatchBitIsFullWithTheCountBelow) {
+  RuleStack stack(1);
+  stack.packs[0].block2_word32 = 0x0100;
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 200;
+  stack.run_from_first_reply(70000);
+  EXPECT_TRUE(givenergy_lv::pack_full(stack.poller.pack(1)));
+  EXPECT_TRUE(stack.full());
+}
+
+// Capacity learning: the full capacity follows the count up, so the count reads full with the
+// cells far below the full point. That is not full, and the state of charge stays at 99 %.
+TEST(GivEnergyLvFullRule, CountAtFullWithLowCellsIsNotFull) {
+  init_events();
+  reset_all_events();
+  RuleStack stack(1);
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh;
+  stack.packs[0].cell_max_mV = 3450;
+  stack.run_from_first_reply(70000);
+  EXPECT_FALSE(givenergy_lv::pack_full(stack.poller.pack(1)));
+  EXPECT_FALSE(stack.full());
+  DATALAYER_BATTERY_TYPE battery;
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
+  EXPECT_EQ(battery.status.real_soc, 9900);
+  EXPECT_FALSE(battery.status.bms_reports_full);
+}
+
+// The battery's low current full path sets the count to full above 3610 mV without the latch bit.
+TEST(GivEnergyLvFullRule, CountAtFullWithAHighCellIsFull) {
+  RuleStack stack(1);
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh;
+  stack.packs[0].cell_max_mV = 3610;
+  stack.run_from_first_reply(70000);
+  EXPECT_TRUE(givenergy_lv::pack_full(stack.poller.pack(1)));
+  EXPECT_TRUE(stack.full());
+}
+
+// In a stack, one pack in learning (count at full, cells low) keeps the stack from full even with
+// the other pack latched.
+TEST(GivEnergyLvFullRule, OnePackLearningKeepsTheStackFromFull) {
+  RuleStack stack(2);
+  stack.packs[1].remaining_cAh = stack.packs[1].full_capacity_cAh;
+  stack.packs[1].cell_max_mV = 3450;
+  stack.run_from_first_reply(70000);
+  ASSERT_TRUE(stack.poller.pack(2).complete());
+  stack.latch(0);
+  stack.run_ms(10000);
+  EXPECT_TRUE(givenergy_lv::pack_full(stack.poller.pack(1)));
+  EXPECT_FALSE(givenergy_lv::pack_full(stack.poller.pack(2)));
   EXPECT_FALSE(stack.full());
 }
 
@@ -693,8 +758,15 @@ TEST(GivEnergyLvFullRule, PackFullNeedsAFullyReadPackWithCapacity) {
   pack.blocks_read = givenergy_lv::BLOCKS_2_AND_3;
   pack.snap.full_capacity_cAh = 14766;
   pack.snap.remaining_cAh = 14765;
+  pack.snap.cell_max_mV = 3601;
   EXPECT_FALSE(givenergy_lv::pack_full(pack));
   pack.snap.remaining_cAh = 14766;
+  EXPECT_TRUE(givenergy_lv::pack_full(pack));
+  pack.snap.cell_max_mV = 3600;  // the count at full needs a cell above 3600 mV
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));
+  pack.snap.block2_word32 = 0x0004;  // a limit flag in the low byte is not the latch
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));
+  pack.snap.block2_word32 = 0x0100;
   EXPECT_TRUE(givenergy_lv::pack_full(pack));
   pack.blocks_read = givenergy_lv::block_bit(1) | givenergy_lv::block_bit(2);
   EXPECT_FALSE(givenergy_lv::pack_full(pack));
@@ -704,7 +776,7 @@ TEST(GivEnergyLvFullRule, PackFullNeedsAFullyReadPackWithCapacity) {
   pack.present = true;
   pack.snap.full_capacity_cAh = 0;
   pack.snap.remaining_cAh = 0;
-  EXPECT_FALSE(givenergy_lv::pack_full(pack));            // 0 >= 0 but no capacity
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));            // no capacity, even with the bit
   EXPECT_FALSE(givenergy_lv::every_pack_full(Poller()));  // no pack read
 }
 
@@ -723,7 +795,7 @@ TEST(GivEnergyLvFullRule, NoProtectionHoldWhileTheMastersOwnLatchIsSet) {
   EXPECT_FALSE(stack.full());
 
   // The other pack's latch does not stand in for the master's.
-  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 100;
+  stack.unlatch(0);
   stack.latch(1);
   stack.run_ms(10000);
   EXPECT_TRUE(stack.hold());

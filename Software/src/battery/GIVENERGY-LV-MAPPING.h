@@ -32,8 +32,16 @@ constexpr uint16_t STATUS_DISCHARGE_SWITCH = 0x0040, STATUS_CHARGE_SWITCH = 0x00
 // The inverter stops charging at 100 %, so without the cap a top-up could never reach full.
 constexpr uint16_t SOC_CAP_UNTIL_FULL_PPTT = 9900;
 
-// True for a pack present and fully read whose remaining capacity has reached its full capacity:
-// the full latch in its IR block 2.
+// Bit 0 of capacity_latch_flags, the high byte of block 2's word at byte 32: the pack's own full
+// latch.
+constexpr uint8_t CAPACITY_LATCH_FULL = 0x01;
+// A count at full counts only with the highest cell above this, as the battery's low current full
+// path needs 3610 mV.
+constexpr uint16_t FULL_CELL_MV = 3600;
+
+// True for a pack present and fully read that is at the battery's own full point: its full latch
+// bit is set, or its remaining capacity has reached its full capacity with its highest cell above
+// FULL_CELL_MV.
 bool pack_full(const PackState& pack);
 // True when every pack present and fully read is at full, and there is at least one. In a stack
 // the hold of a top-up then starts only once the last pack is full.
@@ -50,7 +58,7 @@ struct FullSignal {
 // Tells a full battery from a protection hold. HR20 bit 2 is set both by the stack's over-voltage
 // alarm and whenever no pack takes part, which a switch held open by protection causes, and in the
 // first 16 s after the battery boots. So:
-// - full: every pack's block 2 full latch (every_pack_full), or HR20 bit 2 with both switches
+// - full: every pack at its full point (every_pack_full), or HR20 bit 2 with both switches
 //   closed (HR19 bits 6 and 7) for FULL_HOLD_MS. In a stack, HR20 bit 2 already needs every pack.
 // - a protection hold: HR20 bit 2 with either switch open, except while the master's own block 2
 //   latch is set (device 1, whose switches HR19 reports): its full latch opens its own charge
