@@ -1768,9 +1768,13 @@ static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
           voltage is capped at 57.6 V: just above the pack over-voltage alarm of firmware 3022 (57.5 V), which
           puts its count at full, and below its pack protection (58.0 V). A top-up also starts
           whenever the battery asks for a full charge. The battery's own limits set the charge current, except
-          that charging pauses after a top-up until the charge voltage is back at the daily voltage. The SoC
-          window's maximum (SOC max percentage) must be 100 % for the top-up and the full point to work: with a
-          lower maximum, the inverter stops charging before the battery reaches its full point.</p>
+          that charging pauses for up to an hour after a top-up, until the charge voltage is back at the daily
+          voltage or the battery no longer reports full. The SoC window's maximum (SOC max percentage) must be
+          100 % for the top-up and the full point to work: with a lower maximum, the inverter stops charging
+          before the battery reaches its full point. The SoC shown is the battery's real charge. Set the SoC
+          window to 0 % to 100 % to use the whole pack: the battery's own limits end discharge at about 3 %. To
+          keep GivEnergy's original margin, set SOC min percentage to 15 % (BE and BI packs), 9 % (BG) or 4 %
+          (BY).</p>
         </div>
 )rawliteral"
 #else
