@@ -71,9 +71,9 @@ TEST(GivEnergyLvSettingsTest, DefaultsAreValid) {
   EXPECT_TRUE(givenergy_lv::validate_topup_settings(TopUpSettings{}));
 }
 
-// The defaults chosen from runs of the battery's own firmware: 55.2 V daily, 57.6 V top-ups, a
-// top-up after 14 days without a full charge, a 30 minute hold and a 6 hour limit.
-TEST(GivEnergyLvSettingsTest, DefaultsFromTheFirmwareRuns) {
+// The defaults: 55.2 V daily, 57.6 V top-ups, a top-up after 14 days without a full charge, a 30
+// minute hold and a 6 hour limit.
+TEST(GivEnergyLvSettingsTest, Defaults) {
   const TopUpSettings d;
   EXPECT_EQ(d.daily_dV, 552);
   EXPECT_EQ(givenergy_lv::DEFAULT_DAILY_DV, 552);

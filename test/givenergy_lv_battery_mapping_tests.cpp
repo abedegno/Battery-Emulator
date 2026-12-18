@@ -586,7 +586,7 @@ struct RuleStack {
     return first;
   }
 
-  // The battery's own full latch: the count at full and bit 0 of capacity_latch_flags set.
+  // The battery's own full latch: the count at full and bit 0 of block 2 byte 32 set.
   void latch(size_t index) {
     packs[index].remaining_cAh = packs[index].full_capacity_cAh;
     packs[index].block2_word32 |= 0x0100;

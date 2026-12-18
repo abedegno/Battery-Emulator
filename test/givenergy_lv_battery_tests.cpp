@@ -21,7 +21,7 @@
 #include "../Software/src/inverter/InverterProtocol.h"
 
 // Tests for the GivEnergy LV battery type: the class that runs the poller on Serial2. A fake
-// battery built from build_reply answers what the class writes to the harness's Serial2.
+// battery built from build_reply answers what the class writes to the test build's Serial2.
 
 namespace {
 

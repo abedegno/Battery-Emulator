@@ -389,10 +389,9 @@ TEST(GivEnergyLvFrames, AbsentSlotIsRecognised) {
   EXPECT_FALSE(givenergy_lv::block1_is_absent(device1.data(), device1.size()));
 }
 
-// When firmware 3022 loses a pack it zeroes that pack's whole record (register_protocol.c:1829-1834)
-// and goes on answering for it. Its block replies are built from the record at
-// pack_coordination.c:773-880: every field is copied from the record, except the temperatures,
-// which are the record's value less 0xAAA, so 0xF556 from a zeroed record. That gives block 2 all
+// When firmware 3022 loses a pack it zeroes everything it holds for that pack and goes on answering
+// for it. Every field of its block replies is then 0, except the temperatures, which are sent as
+// the stored value less 0xAAA, so 0xF556. That gives block 2 all
 // zeros and block 3 all zeros but for its two temperatures, the same as the encoder's empty slot.
 namespace {
 

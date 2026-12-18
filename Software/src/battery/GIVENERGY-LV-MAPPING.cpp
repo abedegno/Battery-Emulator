@@ -51,12 +51,11 @@ bool pack_full(const PackState& p) {
   if (!p.present || !p.complete() || p.snap.full_capacity_cAh == 0) {
     return false;
   }
-  // Firmware 3022 has two full paths. Above 3650 mV it sets bit 0 of capacity_latch_flags, block 2
-  // byte 32 (measurement_protection.c:2864-2876, pack_coordination.c:852-860 for the master,
-  // register_protocol.c:1243 for peers), and clears it at primary SoC 98 % or less with the high
-  // cell at 3350 mV or less. Above 3610 mV at low current it sets the count to full without the bit
-  // (2850-2862). A count at full with the cells lower is the count at its clamp, or capacity
-  // learning, where the full capacity follows the remaining count up; neither is the pack full.
+  // Firmware 3022 reaches full in two ways. When a cell passes 3.65 V it sets bit 0 of block 2
+  // byte 32, the pack's own full latch, and clears it once its count is down to 98 % with the high
+  // cell at 3.35 V or less. When a cell stays above 3.61 V at low current it sets the count to full
+  // without the bit. A count at full with the cells lower is the count at its limit, or the pack
+  // relearning its capacity, when the full capacity follows the count up; neither is the pack full.
   const bool latch_bit = (p.snap.block2_word32 >> 8 & CAPACITY_LATCH_FULL) != 0;
   const bool count_full = p.snap.remaining_cAh >= p.snap.full_capacity_cAh && p.snap.cell_max_mV > FULL_CELL_MV;
   return latch_bit || count_full;

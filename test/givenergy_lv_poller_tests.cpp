@@ -12,7 +12,7 @@
 #include "../Software/src/datalayer/datalayer.h"
 
 // Tests for the read-only poller that talks to a real GivEnergy LV battery. A fake battery built
-// from build_reply answers on a simulated RS485 line: the reply starts 38 ms after the request has
+// from build_reply answers on a fake RS485 line: the reply starts 38 ms after the request has
 // gone out, and each byte takes 1.0417 ms at 9600 baud.
 
 namespace {
@@ -76,12 +76,12 @@ Snapshot pack_snapshot(uint16_t cycles, uint16_t first_cell_mV) {
 enum class Slot { Pack, Empty, Silent };
 
 struct Request {
-  uint64_t t_ms;  // relative to the start of the simulation
+  uint64_t t_ms;  // relative to the start of the test
   std::vector<uint8_t> bytes;
   uint64_t last_byte_ms;  // when the poller last received a byte before this request
 };
 
-// The simulated line: the poller and a fake battery stack.
+// The fake line: the poller and a fake battery stack.
 struct Sim {
   Poller poller;
   unsigned long base_ms = 0;
@@ -107,7 +107,7 @@ struct Sim {
     }
   }
 
-  // millis() is 32 bits on the ESP32, so the simulated clock wraps there too.
+  // millis() is 32 bits on the ESP32, so the test clock wraps there too.
   unsigned long now_ms() const { return static_cast<uint32_t>(base_ms + now_us / 1000); }
   uint64_t t_ms() const { return now_us / 1000; }
 

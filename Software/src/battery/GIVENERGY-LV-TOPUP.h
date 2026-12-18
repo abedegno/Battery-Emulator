@@ -13,25 +13,24 @@
 // voltage or for an hour, whichever is first (see TopUp::charge_paused).
 namespace givenergy_lv {
 
-// The daily charge voltage, 55.2 V: of the daily voltages tried against the battery's own firmware,
-// the one that kept its state of charge closest to the cells' true charge between full charges.
+// The daily charge voltage, 55.2 V: the daily voltage that keeps the battery's state of charge
+// closest to the cells' true charge between full charges.
 constexpr uint16_t DEFAULT_DAILY_DV = 552;
 // The firmware from which HR15 bit 0 is the battery's request for a full charge.
 constexpr uint16_t FIRST_REQUEST_FIRMWARE = 3018;
 
-// The defaults were chosen from 90 day runs of the battery's own firmware 3022 in a simulator.
 struct TopUpSettings {
   uint16_t daily_dV = DEFAULT_DAILY_DV;  // charge voltage outside a top-up
   // Charge voltage during a top-up, before the cap. At 57.6 V a balanced pack reaches its own full
-  // point through the pack over-voltage alarm; at 57.4 V it never did.
+  // point through the pack over-voltage alarm, which acts above 57.5 V.
   uint16_t topup_dV = 576;
   // Days without a full charge before a top-up; 0 turns this off. A backstop for the battery's own
-  // request, which in the runs could go 80 days without asking.
+  // request, which can go many weeks without asking.
   uint8_t every_days = 14;
-  // Minutes held at the top-up voltage once full is seen. No current flowed in any hold in the
-  // runs, so the length changed nothing there.
+  // Minutes held at the top-up voltage once full is seen. The battery reports full by then, so
+  // little or no current flows in the hold.
   uint16_t hold_min = 30;
-  // Hours after which any top-up ends. Every 57.6 V top-up in the runs was full within 4 h 50 min.
+  // Hours after which any top-up ends, long enough for a 57.6 V top-up to reach full.
   uint16_t limit_h = 6;
 };
 

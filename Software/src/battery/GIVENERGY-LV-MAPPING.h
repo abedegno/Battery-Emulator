@@ -24,16 +24,14 @@ constexpr uint16_t ALARM_OVER_CURRENT = 0x0001, ALARM_SHORT_CIRCUIT = 0x0002, AL
                    ALARM_UNDER_VOLTAGE = 0x0008, ALARM_DISCHARGE_OVER_TEMP = 0x0010, ALARM_CHARGE_OVER_TEMP = 0x0020,
                    ALARM_DISCHARGE_UNDER_TEMP = 0x0040, ALARM_CHARGE_UNDER_TEMP = 0x0080;
 
-// HR19 bits 6 and 7: the master's own discharge and charge switches are closed (firmware 3022,
-// pack_coordination.c:109-112).
+// HR19 bits 6 and 7: the master's own discharge and charge switches are closed (firmware 3022).
 constexpr uint16_t STATUS_DISCHARGE_SWITCH = 0x0040, STATUS_CHARGE_SWITCH = 0x0080;
 
 // The state of charge reads no higher than this until the battery reports full (see FullRule).
 // The inverter stops charging at 100 %, so without the cap a top-up could never reach full.
 constexpr uint16_t SOC_CAP_UNTIL_FULL_PPTT = 9900;
 
-// Bit 0 of capacity_latch_flags, the high byte of block 2's word at byte 32: the pack's own full
-// latch.
+// Bit 0 of block 2 byte 32, the high byte of the word there: the pack's own full latch.
 constexpr uint8_t CAPACITY_LATCH_FULL = 0x01;
 // A count at full counts only with the highest cell above this, as the battery's low current full
 // path needs 3610 mV.
