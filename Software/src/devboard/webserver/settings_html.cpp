@@ -1772,7 +1772,8 @@ static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
           hour, whichever is first; the hour bounds the solar lost. The SoC window's maximum (SOC max
           percentage) must be 100 % for the top-up and the full point to work: with a lower maximum, the
           inverter stops charging before the battery reaches its full point. The SoC shown is the battery's real
-          charge. Set the SoC window to 0 % to 100 % to use the whole pack: the battery's own limits end
+          charge. It can jump by several percent while the battery corrects its own count, mostly near 30 %,
+          80 % and the top. Set the SoC window to 0 % to 100 % to use the whole pack: the battery's own limits end
           discharge at about 3 %. To keep GivEnergy's original margin, set SOC min percentage to 15 % (BE and BI
           packs), 9 % (BG) or 4 % (BY).</p>
         </div>
