@@ -77,9 +77,9 @@ class TopUp {
   // The battery then reports a charge current limit of 0, so an inverter that charges at constant
   // voltage stops holding the pack at the top-up voltage, the pack relaxes and the step down can go
   // on. The battery has reported full by then, so this only ends the top-up; it never raises a
-  // current. It ends when the charge voltage reaches the daily voltage, when full drops, an hour
-  // after it began, or when a new top-up starts, whichever comes first. A top-up that times out
-  // without reaching full does not pause charging.
+  // current. It ends when the charge voltage reaches the daily voltage, when full has been clear for
+  // a minute without a break, an hour after it began, or when a new top-up starts, whichever comes
+  // first. A top-up that times out without reaching full does not pause charging.
   bool charge_paused() const { return charge_paused_; }
   TopUpReason reason() const { return reason_; }
   // Whole hours since the battery last reported full, or since boot: the count is kept in RAM only.
@@ -106,6 +106,9 @@ class TopUp {
   uint32_t last_step_ms_ = 0;               // the last step down, or the end of the top-up
   bool charge_paused_ = false;              // see charge_paused
   uint32_t pause_start_ms_ = 0;             // when the pause began, for its hour
+  bool full_clear_ = false;                 // full was clear on the last tick
+  bool full_clear_long_enough_ = false;     // and has been for FULL_CLEAR_MS without a break
+  uint32_t full_clear_since_ms_ = 0;        // when full last went clear
 };
 
 }  // namespace givenergy_lv

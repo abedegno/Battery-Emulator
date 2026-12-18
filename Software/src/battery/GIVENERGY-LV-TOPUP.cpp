@@ -18,6 +18,10 @@ constexpr uint32_t STEP_DOWN_INTERVAL_MS = MINUTE_MS;
 // hour. On a pack out of balance the pack stayed high, the voltage stepped down slowly and the
 // pause lasted about 5 h a day, which lost the midday solar.
 constexpr uint32_t PAUSE_LIMIT_MS = HOUR_MS;
+// The pause ends once full has been clear for this long without a break. Right after the full latch
+// the battery's count often settles one below full for up to a minute, which is not a discharge; in
+// the simulator runs every real discharge kept full clear for more than 10 minutes.
+constexpr uint32_t FULL_CLEAR_MS = MINUTE_MS;
 // HR15 bit 0.
 constexpr uint16_t HR15_REQUEST = 0x0001;
 
@@ -71,6 +75,18 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pac
         hours_since_full_++;
       }
     }
+  }
+
+  // How long full has been clear without a break, for the end of the pause. Once the time has
+  // passed it is kept as a flag, so a 32-bit difference that wraps after 49.7 days cannot undo it.
+  if (full) {
+    full_clear_ = false;
+    full_clear_long_enough_ = false;
+  } else if (!full_clear_) {
+    full_clear_ = true;
+    full_clear_since_ms_ = now;
+  } else if (!full_clear_long_enough_ && now - full_clear_since_ms_ >= FULL_CLEAR_MS) {
+    full_clear_long_enough_ = true;
   }
 
   // A rise of the request is kept until a top-up can start; one that rises during a top-up is
@@ -139,10 +155,11 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pac
     voltage_dV_--;
     last_step_ms_ = now;
   }
-  // The pause after a hold lasts until the daily voltage is reached, the battery no longer reports
-  // full or an hour has passed, whichever comes first; a new top-up ends it too. It is not set again
-  // until the next hold ends.
-  if (state_ != TopUpState::Idle || voltage_dV_ <= s.daily_dV || !full || now - pause_start_ms_ >= PAUSE_LIMIT_MS) {
+  // The pause after a hold lasts until the daily voltage is reached, full has been clear for a
+  // minute or an hour has passed, whichever comes first; a new top-up ends it too. It is not set
+  // again until the next hold ends.
+  if (state_ != TopUpState::Idle || voltage_dV_ <= s.daily_dV || full_clear_long_enough_ ||
+      now - pause_start_ms_ >= PAUSE_LIMIT_MS) {
     charge_paused_ = false;
   }
   return voltage_dV_;
