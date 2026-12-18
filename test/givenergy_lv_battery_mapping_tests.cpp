@@ -185,7 +185,7 @@ TEST(GivEnergyLvMapping, SohAndCapacityOverAllPacks) {
   EXPECT_TRUE(m.battery.status.soh_available);
   EXPECT_EQ(m.battery.info.rated_capacity_cAh, 32000u);
   EXPECT_EQ(m.battery.status.cycle_count, 812);
-  EXPECT_EQ(m.battery.info.total_capacity_Wh, 29000u * 5617 / 10000);
+  EXPECT_EQ(givenergy_lv::map_to_datalayer(m.poller, m.battery, 560), 29000u * 5617 / 10000);
   EXPECT_EQ(m.battery.status.remaining_capacity_Wh, 2u * 14256 * 5617 / 10000);
 }
 

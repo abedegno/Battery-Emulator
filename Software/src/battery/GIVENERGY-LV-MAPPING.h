@@ -98,9 +98,10 @@ uint16_t unsupported_firmware(const Poller& p);
 // comes from FullRule: it sets bms_reports_full and lifts the state of charge cap
 // (SOC_CAP_UNTIL_FULL_PPTT) to 100 %, and its protection hold raises EVENT_BATTERY_CAUTION. While
 // unsupported_firmware is not 0, both current limits are 0 and EVENT_BATTERY_FIRMWARE_UNSUPPORTED is
-// raised; it clears once every firmware reads 3022.
-void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
-                      bool charge_paused = false, const FullSignal& full = FullSignal());
+// raised; it clears once every firmware reads 3022. Returns the stack's full capacity in Wh, or 0
+// while no pack has been read; the battery class writes it to total_capacity_Wh.
+uint32_t map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
+                          bool charge_paused = false, const FullSignal& full = FullSignal());
 
 }  // namespace givenergy_lv
 

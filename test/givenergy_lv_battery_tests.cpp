@@ -299,6 +299,7 @@ TEST_F(GivEnergyLvBatteryTest, PollsAndFillsTheDatalayer) {
   EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
   EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 800);
   EXPECT_EQ(datalayer.battery.status.current_dA, 150);
+  EXPECT_EQ(datalayer.battery.info.total_capacity_Wh, 9800u * 5248 / 10000);  // 98.00 Ah at 52.48 V
   EXPECT_EQ(datalayer.battery.info.number_of_cells, 16);
   EXPECT_EQ(datalayer.battery.status.cell_max_voltage_mV, 3295);
   EXPECT_EQ(datalayer.battery.status.cell_min_voltage_mV, 3280);

@@ -135,11 +135,11 @@ uint16_t unsupported_firmware(const Poller& p) {
   return 0;
 }
 
-void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV, bool charge_paused,
-                      const FullSignal& full) {
+uint32_t map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
+                          bool charge_paused, const FullSignal& full) {
   battery.info.chemistry = battery_chemistry_enum::LFP;
   if (p.holding_good_ms() == 0) {
-    return;  // nothing read yet, so the datalayer keeps its defaults
+    return 0;  // nothing read yet, so the datalayer keeps its defaults
   }
 
   // The holding registers belong to the stack: device 1 answers for every pack behind it.
@@ -238,7 +238,7 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
     battery.status.current_dA = hr.current_cA / 10;
     battery.status.temperature_min_dC = hr.temperature_C * 10;
     battery.status.temperature_max_dC = hr.temperature_C * 10;
-    return;
+    return 0;
   }
 
   // HR23 covers the first pack only, so the stack's current is the sum of the packs' own.
@@ -251,13 +251,13 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
 
   battery.info.rated_capacity_cAh = static_cast<uint32_t>(design_cAh);
   // Wh = Ah x V: cAh x cV / 10000.
-  battery.info.total_capacity_Wh = static_cast<uint32_t>(full_cAh * hr.voltage_cV / 10000);
   battery.status.remaining_capacity_Wh = static_cast<uint32_t>(remaining_cAh * hr.voltage_cV / 10000);
   battery.status.soh_available = design_cAh != 0;
   if (design_cAh != 0) {
     const uint64_t soh = full_cAh * 10000 / design_cAh;
     battery.status.soh_pptt = static_cast<uint16_t>(soh > 10000 ? 10000 : soh);
   }
+  return static_cast<uint32_t>(full_cAh * hr.voltage_cV / 10000);
 }
 
 }  // namespace givenergy_lv
