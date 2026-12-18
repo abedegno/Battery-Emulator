@@ -400,7 +400,7 @@ TEST_F(GivEnergyLvTopUpTest, RaisedDailySettingStaysAboveThePack) {
   EXPECT_EQ(tick(false, false, 564), 565);
 }
 
-// Ruling 17. An inverter that charges at constant voltage holds the pack at the voltage sent
+// An inverter that charges at constant voltage holds the pack at the voltage sent
 // whenever it is allowed to charge. After the hold the controller pauses charging, so the pack
 // relaxes (0.2 V every ten seconds here, to 53.0 V) and the voltage sent steps down to the daily
 // voltage in about (568 - 560) minutes. The battery still reports full throughout.

@@ -480,7 +480,7 @@ TEST_F(GivEnergyLvBatteryTest, BootBit2IsNotFull) {
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->occurences, 0);
 }
 
-// Ruling 19: firmware 3022 is required. Anything else blocks both directions and the top-up, raises
+// Firmware 3022 is required. Anything else blocks both directions and the top-up, raises
 // the error event and leaves the battery's data on show.
 // soc_pptt: the state of charge still read, 63 % for the one pack.
 static void expect_blocked(GivEnergyLvBattery& battery, uint16_t firmware, uint16_t soc_pptt = 6300) {
@@ -582,7 +582,7 @@ TEST_F(GivEnergyLvBatteryTest, UpdatingTo3022ClearsTheBlock) {
   EXPECT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
 }
 
-// Ruling 17: once a top-up's hold is over, the charge current limit is 0 while the charge voltage
+// Once a top-up's hold is over, the charge current limit is 0 while the charge voltage
 // is above the daily voltage, so a constant voltage inverter lets the pack relax and the step down
 // reaches the daily voltage. The discharge limit is untouched.
 TEST_F(GivEnergyLvBatteryTest, ChargingPausesAfterATopUpUntilTheDailyVoltage) {
