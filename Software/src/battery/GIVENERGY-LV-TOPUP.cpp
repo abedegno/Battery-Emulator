@@ -12,6 +12,12 @@ constexpr uint32_t MINUTE_MS = 60UL * 1000UL, HOUR_MS = 60UL * MINUTE_MS;
 constexpr uint32_t RETRY_WAIT_MS = 24UL * HOUR_MS;
 // After a top-up the charge voltage comes down by 0.1 V at most this often.
 constexpr uint32_t STEP_DOWN_INTERVAL_MS = MINUTE_MS;
+// The pause after a top-up ends at the latest this long after it began. The pause lets the pack
+// relax so that the voltage sent can step down. From the cap to the default daily voltage is 24
+// steps a minute apart, so a pack that relaxes freely is back at the daily voltage well within the
+// hour. On a pack out of balance the pack stayed high, the voltage stepped down slowly and the
+// pause lasted about 5 h a day, which lost the midday solar.
+constexpr uint32_t PAUSE_LIMIT_MS = HOUR_MS;
 // HR15 bit 0.
 constexpr uint16_t HR15_REQUEST = 0x0001;
 
@@ -90,6 +96,7 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pac
       set_event(EVENT_TOPUP_END, 0, battery);
       last_step_ms_ = now;  // the first step down comes a minute after the end
       charge_paused_ = true;
+      pause_start_ms_ = now;
     } else if (state_ == TopUpState::Charging && now - topup_start_ms_ >= limit_ms) {
       set_event(EVENT_TOPUP_TIMEOUT, static_cast<int16_t>(reason_), battery);
       state_ = TopUpState::Idle;
@@ -132,8 +139,10 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pac
     voltage_dV_--;
     last_step_ms_ = now;
   }
-  // The pause after a hold lasts until the daily voltage is reached; a new top-up ends it too.
-  if (state_ != TopUpState::Idle || voltage_dV_ <= s.daily_dV) {
+  // The pause after a hold lasts until the daily voltage is reached, the battery no longer reports
+  // full or an hour has passed, whichever comes first; a new top-up ends it too. It is not set again
+  // until the next hold ends.
+  if (state_ != TopUpState::Idle || voltage_dV_ <= s.daily_dV || !full || now - pause_start_ms_ >= PAUSE_LIMIT_MS) {
     charge_paused_ = false;
   }
   return voltage_dV_;

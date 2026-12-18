@@ -9,8 +9,8 @@
 // and whenever the battery asks for one. It only chooses the charge voltage, within a cap just
 // above the battery's own pack over-voltage alarm and below its protection. The battery's own
 // limits still govern the current, with one exception: once a top-up's hold is over,
-// charge_paused reports a charge current limit of 0 until the charge voltage is back at the daily
-// voltage (see TopUp::charge_paused).
+// charge_paused reports a charge current limit of 0 for a while, an hour at most (see
+// TopUp::charge_paused).
 namespace givenergy_lv {
 
 // The daily charge voltage, 55.2 V: of the daily voltages tried against the battery's own firmware,
@@ -77,8 +77,9 @@ class TopUp {
   // The battery then reports a charge current limit of 0, so an inverter that charges at constant
   // voltage stops holding the pack at the top-up voltage, the pack relaxes and the step down can go
   // on. The battery has reported full by then, so this only ends the top-up; it never raises a
-  // current. It ends when the charge voltage reaches the daily voltage or a new top-up starts. A
-  // top-up that times out without reaching full does not pause charging.
+  // current. It ends when the charge voltage reaches the daily voltage, when full drops, an hour
+  // after it began, or when a new top-up starts, whichever comes first. A top-up that times out
+  // without reaching full does not pause charging.
   bool charge_paused() const { return charge_paused_; }
   TopUpReason reason() const { return reason_; }
   // Whole hours since the battery last reported full, or since boot: the count is kept in RAM only.
@@ -104,6 +105,7 @@ class TopUp {
   uint16_t voltage_dV_ = DEFAULT_DAILY_DV;  // the voltage returned last
   uint32_t last_step_ms_ = 0;               // the last step down, or the end of the top-up
   bool charge_paused_ = false;              // see charge_paused
+  uint32_t pause_start_ms_ = 0;             // when the pause began, for its hour
 };
 
 }  // namespace givenergy_lv

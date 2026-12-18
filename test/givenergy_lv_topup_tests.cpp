@@ -54,7 +54,8 @@ class GivEnergyLvTopUpTest : public ::testing::Test {
   }
 
   // Runs a scheduled top-up to the end of its hold: 7 days, then full after an hour, then 30
-  // minutes of hold. The pack sits at pack_dV through the hold.
+  // minutes of hold with full set. The pack sits at pack_dV through the hold. The charging pause
+  // begins on the last tick, at now_.
   void complete_topup(uint16_t pack_dV) {
     tick(false, false);
     run_until(7 * DAY_MS, false, false, REST_DV, MINUTE_MS);
@@ -63,7 +64,7 @@ class GivEnergyLvTopUpTest : public ::testing::Test {
     now_ += SECOND_MS;
     tick(true, false, pack_dV);
     ASSERT_EQ(t.state(), TopUpState::Holding);
-    run_until(now_ + 30 * MINUTE_MS, false, false, pack_dV);
+    run_until(now_ + 30 * MINUTE_MS, true, false, pack_dV);
     ASSERT_EQ(t.state(), TopUpState::Idle);
   }
 
@@ -402,7 +403,7 @@ TEST_F(GivEnergyLvTopUpTest, RaisedDailySettingStaysAboveThePack) {
 // Ruling 17. An inverter that charges at constant voltage holds the pack at the voltage sent
 // whenever it is allowed to charge. After the hold the controller pauses charging, so the pack
 // relaxes (0.2 V every ten seconds here, to 53.0 V) and the voltage sent steps down to the daily
-// voltage in about (568 - 560) minutes.
+// voltage in about (568 - 560) minutes. The battery still reports full throughout.
 TEST_F(GivEnergyLvTopUpTest, ChargingPausesAfterTheHoldUntilTheDailyVoltage) {
   complete_topup(568);
   ASSERT_EQ(last_, 568);
@@ -419,7 +420,7 @@ TEST_F(GivEnergyLvTopUpTest, ChargingPausesAfterTheHoldUntilTheDailyVoltage) {
     } else {
       pack = last_;  // the inverter holds the pack at the voltage sent
     }
-    const uint16_t v = tick(false, false, pack);
+    const uint16_t v = tick(true, false, pack);
     EXPECT_LE(pack, v) << "at second " << second;
     if (v > s.daily_dV) {
       EXPECT_TRUE(t.charge_paused()) << "at second " << second;
@@ -450,13 +451,76 @@ TEST_F(GivEnergyLvTopUpTest, NoChargingPauseBeforeTheHoldEnds) {
 
 TEST_F(GivEnergyLvTopUpTest, NewTopUpEndsTheChargingPause) {
   complete_topup(566);
-  run_until(now_ + 2 * MINUTE_MS, false, false, 540);
+  run_until(now_ + 2 * MINUTE_MS, true, false, 540);
   ASSERT_TRUE(t.charge_paused());
   ASSERT_LT(last_, 568);
   now_ += SECOND_MS;
-  EXPECT_EQ(tick(false, true, 540), 568);
+  EXPECT_EQ(tick(true, true, 540), 568);
   EXPECT_EQ(t.state(), TopUpState::Charging);
   EXPECT_FALSE(t.charge_paused());
+}
+
+// Once the battery no longer reports full, for example because the house has drawn on it, the
+// pause ends, even with the voltage sent still above the daily voltage. A later full does not
+// start it again.
+TEST_F(GivEnergyLvTopUpTest, ChargingPauseEndsWhenFullDrops) {
+  complete_topup(568);
+  ASSERT_TRUE(t.charge_paused());
+  run_until(now_ + 10 * MINUTE_MS, true, false, 568);
+  ASSERT_TRUE(t.charge_paused());
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, 568), 568);
+  EXPECT_FALSE(t.charge_paused());
+  now_ += SECOND_MS;
+  tick(true, false, 568);
+  EXPECT_FALSE(t.charge_paused());
+}
+
+// A hold whose full has already dropped by its end does not pause charging at all.
+TEST_F(GivEnergyLvTopUpTest, NoChargingPauseWhenFullHasDroppedByTheEndOfTheHold) {
+  tick(false, true, 568);
+  now_ += SECOND_MS;
+  tick(true, true, 568);
+  ASSERT_EQ(t.state(), TopUpState::Holding);
+  run_until(now_ + 30 * MINUTE_MS, false, true, 568);
+  ASSERT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_FALSE(t.charge_paused());
+}
+
+// With full still set and the pack held at the top-up voltage, so the voltage sent cannot step
+// down, the pause ends an hour after it began, and not a second sooner.
+TEST_F(GivEnergyLvTopUpTest, ChargingPauseEndsAfterAnHour) {
+  complete_topup(568);
+  ASSERT_TRUE(t.charge_paused());
+  const unsigned long pause_start_ms = now_;
+  EXPECT_EQ(run_until(pause_start_ms + HOUR_MS - SECOND_MS, true, false, 568), 568);
+  EXPECT_TRUE(t.charge_paused());
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(true, false, 568), 568);
+  EXPECT_FALSE(t.charge_paused());
+  run_until(now_ + HOUR_MS, true, false, 568);
+  EXPECT_FALSE(t.charge_paused());
+}
+
+// The pause begins ten minutes before the 32-bit millis() wraps, and still lasts exactly an hour.
+TEST_F(GivEnergyLvTopUpTest, ChargingPauseHourSurvivesTheMillisWrap) {
+  // A request starts the top-up on the first tick, full comes a second later and the hold ends 30
+  // minutes after that: the pause begins at 1801 s.
+  const unsigned long pause_at_ms = 1801 * SECOND_MS;
+  const uint32_t base = static_cast<uint32_t>(0x100000000ULL - 10 * MINUTE_MS - pause_at_ms);
+  unsigned long paused_from = 0, paused_until = 0;
+  for (unsigned long elapsed = 0; elapsed <= 3 * HOUR_MS; elapsed += SECOND_MS) {
+    const unsigned long board_ms = static_cast<uint32_t>(base + elapsed);
+    t.tick(board_ms, elapsed > 0, true, 568, s);
+    if (t.charge_paused() && paused_from == 0) {
+      paused_from = elapsed;
+    }
+    if (!t.charge_paused() && paused_from != 0 && paused_until == 0) {
+      paused_until = elapsed;
+    }
+  }
+  EXPECT_EQ(paused_from, pause_at_ms);
+  EXPECT_EQ(paused_until, pause_at_ms + HOUR_MS);
 }
 
 TEST_F(GivEnergyLvTopUpTest, TimeoutWithoutFullDoesNotPauseCharging) {
