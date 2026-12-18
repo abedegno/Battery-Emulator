@@ -26,10 +26,10 @@ class GivEnergyLvBattery : public RS485Battery {
   GivEnergyLvBattery(const GivEnergyLvBattery&) = delete;
   GivEnergyLvBattery& operator=(const GivEnergyLvBattery&) = delete;
 
-  void setup();
-  void update_values();
-  void transmit_rs485(unsigned long now_ms);
-  void receive();
+  void setup() override;
+  void update_values() override;
+  void transmit_rs485(unsigned long now_ms) override;
+  void receive() override;
   // Not "via RS485": that is the name of inverter type 27, which makes the emulator act as one.
   static constexpr const char* Name = "GivEnergy LV battery polled over RS485";
   BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
