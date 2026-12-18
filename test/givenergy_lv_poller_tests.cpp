@@ -89,6 +89,9 @@ struct Sim {
   uint64_t step_us = 1000;  // how often the main loop runs
   Slot slots[6] = {Slot::Silent, Slot::Pack, Slot::Empty, Slot::Empty, Slot::Empty, Slot::Empty};
   Snapshot snaps[6] = {};
+  // For a Pack slot, the blocks (bit n for block n) answered as an empty slot: a master that has
+  // just zeroed a lost pack's record, read before that pack's block 1 has been read again.
+  uint8_t empty_blocks[6] = {};
   uint64_t silent_until_us = 0;
   uint64_t noise_every_us = 0;                    // when set, a junk byte reaches the poller this often
   std::deque<std::pair<uint64_t, uint8_t>> line;  // bytes on their way to the poller
@@ -115,7 +118,13 @@ struct Sim {
     }
     // build_reply answers as device 1 for the pack and as an empty slot for any other device.
     std::vector<uint8_t> req = request;
-    req[0] = slots[device] == Slot::Pack ? 1 : 2;
+    const uint16_t start = request[2] << 8 | request[3];
+    const uint8_t block = request[1] != 4                       ? 0
+                          : start == givenergy_lv::BLOCK1_START ? 1
+                          : start == givenergy_lv::BLOCK2_START ? 2
+                                                                : 3;
+    const bool empty_block = block != 0 && (empty_blocks[device] & (1u << block)) != 0;
+    req[0] = slots[device] == Slot::Pack && !empty_block ? 1 : 2;
     fix_crc(req);
     uint8_t out[givenergy_lv::MAX_REPLY_LEN];
     const size_t len = givenergy_lv::build_reply(req.data(), snaps[device], out);
@@ -620,4 +629,37 @@ TEST(GivEnergyLvPoller, PackThatReturnsIsReadAfreshBeforeItCounts) {
   EXPECT_EQ(battery.status.cell_voltages_mV[16], 3456);
   EXPECT_EQ(battery.status.current_dA, (-105 - 3000) / 100);
   EXPECT_EQ(sim.poller.pack(2).snap.cycles, 513);
+}
+
+// A master that loses a pack zeroes its record and answers for it as an empty slot, and the first
+// such reply can come through block 2 or block 3 while block 1 was last read with the pack's own
+// values. That pack is dropped at once and never counts: its cells would read 0 mV.
+TEST(GivEnergyLvPoller, PackWhoseBlock2Or3TurnsEmptyIsDropped) {
+  for (uint8_t block : {2, 3}) {
+    Sim sim;
+    sim.slots[2] = Slot::Pack;
+    sim.run_ms(10000);
+    ASSERT_TRUE(sim.poller.pack(2).complete());
+
+    sim.empty_blocks[2] = static_cast<uint8_t>(1u << block);
+    const uint64_t start = sim.t_ms();
+    while (sim.poller.pack(2).present && sim.t_ms() - start < 10000) {
+      sim.step();
+    }
+    EXPECT_FALSE(sim.poller.pack(2).present) << "block " << int(block);
+    EXPECT_LE(sim.t_ms() - start, 4000u) << "block " << int(block);
+    EXPECT_TRUE(sim.poller.pack(1).complete());
+
+    // Block 1 still reads the pack, so each scan finds it again, but it never counts.
+    DATALAYER_BATTERY_TYPE battery;
+    for (uint64_t t = 0; t < 3 * givenergy_lv::SCAN_PERIOD_MS; t += 1000) {
+      sim.run_ms(1000);
+      EXPECT_FALSE(sim.poller.pack(2).complete()) << "block " << int(block);
+      givenergy_lv::map_to_datalayer(sim.poller, battery, 552);
+      ASSERT_EQ(battery.info.number_of_cells, 16) << "block " << int(block);
+      EXPECT_GT(battery.status.cell_min_voltage_mV, 3000) << "block " << int(block);
+      EXPECT_GT(battery.status.temperature_min_dC, 0) << "block " << int(block);
+    }
+    EXPECT_EQ(sim.poller.bad_replies(), 0u);
+  }
 }

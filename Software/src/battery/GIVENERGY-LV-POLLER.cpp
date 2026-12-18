@@ -164,7 +164,13 @@ void Poller::take_reply(unsigned long now_ms) {
   }
   const uint8_t index = request_[0] - 1;
   PackState& p = packs_[index];
-  if (block_ == 1 && block1_is_absent(rx_, rx_len_)) {
+  // An empty slot answers every block with the empty record. So does a pack the master has lost,
+  // once it has zeroed that pack's record, and the first such reply may come through any block.
+  // Its cells would read 0 mV and its temperatures -273.0 degrees C, so it is no pack.
+  const bool absent = (block_ == 1 && block1_is_absent(rx_, rx_len_)) ||
+                      (block_ == 2 && block2_is_absent(rx_, rx_len_)) ||
+                      (block_ == 3 && block3_is_absent(rx_, rx_len_));
+  if (absent) {
     drop(index);
     return;
   }

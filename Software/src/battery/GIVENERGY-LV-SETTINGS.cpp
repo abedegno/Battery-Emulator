@@ -18,7 +18,7 @@ const char* range_error(long daily_dV, long topup_dV, long every_days, long hold
     return "GivEnergy LV battery: the daily charge voltage must be from 50.0 V to 56.9 V.";
   }
   if (topup_dV < daily_dV || topup_dV > TOPUP_MAX_DV) {
-    return "GivEnergy LV battery: the top-up charge voltage must be from the daily charge voltage to 57.4 V.";
+    return "GivEnergy LV battery: the top-up charge voltage must be from the daily charge voltage to 57.6 V.";
   }
   if (every_days < 0 || every_days > EVERY_DAYS_MAX) {
     return "GivEnergy LV battery: the days between top-ups must be from 0 (off) to 60.";

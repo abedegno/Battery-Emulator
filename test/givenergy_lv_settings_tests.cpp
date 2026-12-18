@@ -71,6 +71,24 @@ TEST(GivEnergyLvSettingsTest, DefaultsAreValid) {
   EXPECT_TRUE(givenergy_lv::validate_topup_settings(TopUpSettings{}));
 }
 
+// The defaults chosen from runs of the battery's own firmware: 55.2 V daily, 57.6 V top-ups, a
+// top-up after 14 days without a full charge, a 30 minute hold and a 6 hour limit.
+TEST(GivEnergyLvSettingsTest, DefaultsFromTheFirmwareRuns) {
+  const TopUpSettings d;
+  EXPECT_EQ(d.daily_dV, 552);
+  EXPECT_EQ(givenergy_lv::DEFAULT_DAILY_DV, 552);
+  EXPECT_EQ(d.topup_dV, 576);
+  EXPECT_EQ(d.every_days, 14);
+  EXPECT_EQ(d.hold_min, 30);
+  EXPECT_EQ(d.limit_h, 6);
+  // The top-up cap, and so the settings page's maximum, is 57.6 V.
+  EXPECT_EQ(givenergy_lv::TOPUP_CAP_DV, 576);
+  EXPECT_EQ(givenergy_lv::TOPUP_MAX_DV, 576);
+  TopUpSettings out;
+  EXPECT_EQ(givenergy_lv::parse_topup_settings("55.2", "57.6", "14", "30", "6", out), nullptr);
+  EXPECT_EQ(out.topup_dV, 576);
+}
+
 TEST(GivEnergyLvSettingsTest, RangeEdgesAreAccepted) {
   TopUpSettings s;
   s.daily_dV = 500;
@@ -80,7 +98,7 @@ TEST(GivEnergyLvSettingsTest, RangeEdgesAreAccepted) {
   s.limit_h = 1;
   EXPECT_TRUE(givenergy_lv::validate_topup_settings(s));
   s.daily_dV = 569;
-  s.topup_dV = 574;
+  s.topup_dV = 576;
   s.every_days = 60;
   s.hold_min = 240;
   s.limit_h = 24;
@@ -102,7 +120,7 @@ TEST(GivEnergyLvSettingsTest, EachRangeIsRefused) {
     s.daily_dV = 560;
     s.topup_dV = 559;
   }));
-  EXPECT_TRUE(refused([](TopUpSettings& s) { s.topup_dV = 575; }));
+  EXPECT_TRUE(refused([](TopUpSettings& s) { s.topup_dV = 577; }));
   EXPECT_TRUE(refused([](TopUpSettings& s) { s.every_days = 61; }));
   EXPECT_TRUE(refused([](TopUpSettings& s) { s.hold_min = 241; }));
   EXPECT_TRUE(refused([](TopUpSettings& s) { s.limit_h = 0; }));
@@ -138,7 +156,7 @@ TEST(GivEnergyLvSettingsTest, BadFormValuesAreRefusedAndKeepTheOldOnes) {
   EXPECT_TRUE(refused("49.9", "56.8", "7", "30", "6"));
   EXPECT_TRUE(refused("57.0", "57.4", "7", "30", "6"));
   EXPECT_TRUE(refused("56.0", "55.9", "7", "30", "6"));
-  EXPECT_TRUE(refused("56.0", "57.5", "7", "30", "6"));
+  EXPECT_TRUE(refused("56.0", "57.7", "7", "30", "6"));
   EXPECT_TRUE(refused("56.0", "56.8", "61", "30", "6"));
   EXPECT_TRUE(refused("56.0", "56.8", "-1", "30", "6"));
   EXPECT_TRUE(refused("56.0", "56.8", "300", "30", "6"));  // would wrap to 44 in a byte

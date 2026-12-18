@@ -8,7 +8,6 @@ namespace givenergy_lv {
 namespace {
 
 constexpr int CELLS_PER_PACK = 16;
-constexpr int16_t ABSENT_TEMPERATURE_DC = -2730;  // what an unfitted sensor reads in block 1
 
 // HR20 bits that raise EVENT_BATTERY_CAUTION: the battery's own protection has acted.
 constexpr uint16_t CAUTION_ALARMS =
@@ -27,9 +26,10 @@ uint8_t battery_number(const DATALAYER_BATTERY_TYPE& battery) {
   return 1;
 }
 
-// Raises the event while any of the bits is set and clears it once they have all cleared.
-void follow_alarms(EVENTS_ENUM_TYPE event, uint16_t alarms, uint16_t bits, uint8_t number) {
-  if (alarms & bits) {
+// Raises the event while any of the bits is set, or while also is true, and clears it once they
+// have all cleared. The event's data is the alarm bits.
+void follow_alarms(EVENTS_ENUM_TYPE event, uint16_t alarms, uint16_t bits, uint8_t number, bool also = false) {
+  if ((alarms & bits) != 0 || also) {
     set_event(event, static_cast<int16_t>(alarms & bits), number);
   } else {
     clear_event(event, number);
@@ -46,6 +46,53 @@ void update_min_max(int16_t value, int16_t& lowest, int16_t& highest) {
 }
 
 }  // namespace
+
+bool pack_full(const PackState& p) {
+  return p.present && p.complete() && p.snap.full_capacity_cAh > 0 && p.snap.remaining_cAh >= p.snap.full_capacity_cAh;
+}
+
+bool every_pack_full(const Poller& p) {
+  uint8_t read = 0, full = 0;
+  for (uint8_t device = 1; device <= LAST_DEVICE; device++) {
+    const PackState& pack = p.pack(device);
+    if (pack.present && pack.complete()) {
+      read++;
+      full += pack_full(pack) ? 1 : 0;
+    }
+  }
+  return read > 0 && full == read;
+}
+
+void FullRule::update(unsigned long now_ms, const Poller& p) {
+  // Differences are taken in 32 bits, as millis() is on the board, so they survive its wrap.
+  const uint32_t now = static_cast<uint32_t>(now_ms);
+  if (p.holding_good_ms() == 0) {
+    signal_ = FullSignal();
+    return;
+  }
+  if (!first_good_seen_) {
+    first_good_seen_ = true;
+    first_good_ms_ = static_cast<uint32_t>(p.holding_good_ms());
+  }
+  const Snapshot& hr = p.holding();
+  const bool bit2 = (hr.alarms & ALARM_OVER_VOLTAGE) != 0;
+  const uint16_t switches = STATUS_DISCHARGE_SWITCH | STATUS_CHARGE_SWITCH;
+  const bool closed = (hr.status & switches) == switches;
+  if (bit2 && closed) {
+    if (!held_) {
+      held_ = true;
+      held_since_ms_ = now;
+    }
+  } else {
+    held_ = false;
+  }
+  if (now - first_good_ms_ < SETTLE_MS) {
+    signal_ = FullSignal();
+    return;
+  }
+  signal_.full = every_pack_full(p) || (held_ && now - held_since_ms_ >= FULL_HOLD_MS);
+  signal_.protection_hold = bit2 && !closed && !pack_full(p.pack(PACK_DEVICE));
+}
 
 bool firmware_supported(uint16_t firmware) {
   return firmware == SUPPORTED_FIRMWARE;
@@ -68,8 +115,8 @@ uint16_t unsupported_firmware(const Poller& p) {
   return 0;
 }
 
-void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
-                      bool charge_paused) {
+void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV, bool charge_paused,
+                      const FullSignal& full) {
   battery.info.chemistry = battery_chemistry_enum::LFP;
   if (p.holding_good_ms() == 0) {
     return;  // nothing read yet, so the datalayer keeps its defaults
@@ -78,7 +125,12 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   // The holding registers belong to the stack: device 1 answers for every pack behind it.
   const Snapshot& hr = p.holding();
   battery.status.voltage_dV = hr.voltage_cV / 10;
-  battery.status.real_soc = hr.soc_pct * 100;
+  // HR21 reads 100 % before the battery's own full point. Held below 100 % until it reports full,
+  // so that the inverter goes on charging until it does.
+  const uint32_t soc_pptt = static_cast<uint32_t>(hr.soc_pct) * 100;
+  battery.status.real_soc = full.full                            ? 10000
+                            : soc_pptt > SOC_CAP_UNTIL_FULL_PPTT ? SOC_CAP_UNTIL_FULL_PPTT
+                                                                 : static_cast<uint16_t>(soc_pptt);
 
   // Any firmware other than 3022 blocks both directions until the battery has been updated.
   const uint16_t unsupported = unsupported_firmware(p);
@@ -94,10 +146,13 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
   battery.info.max_design_voltage_dV = charge_voltage_dV;
   battery.info.min_design_voltage_dV = MIN_DESIGN_VOLTAGE_DV;
 
-  battery.status.bms_reports_full = (hr.alarms & ALARM_OVER_VOLTAGE) != 0;
+  battery.status.bms_reports_full = full.full;
   battery.status.bms_reports_empty = (hr.alarms & ALARM_UNDER_VOLTAGE) != 0;
   const uint8_t number = battery_number(battery);
-  follow_alarms(EVENT_BATTERY_CAUTION, hr.alarms, CAUTION_ALARMS, number);
+  // A protection hold shows as HR20 bit 2 only, so that bit goes into the event's data with it.
+  follow_alarms(EVENT_BATTERY_CAUTION, hr.alarms,
+                full.protection_hold ? CAUTION_ALARMS | ALARM_OVER_VOLTAGE : CAUTION_ALARMS, number,
+                full.protection_hold);
   follow_alarms(EVENT_BATTERY_COLD, hr.alarms, COLD_ALARMS, number);
 
   // Raised once, not on every pass, with the first firmware that is not 3022, and cleared as soon
@@ -141,13 +196,11 @@ void map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t
     if (s.cell_min_mV < cell_min_mV) {
       cell_min_mV = s.cell_min_mV;
     }
+    // Block 3's extremes cover the sensors the battery's own temperature checks use, 0 to 3 (3 is
+    // on the MOSFETs). Block 1's sensor 4 is the board's ambient sensor, which the battery leaves
+    // out of them, so it is not passed on.
     update_min_max(s.temp_min_dC, temp_min_dC, temp_max_dC);
     update_min_max(s.temp_max_dC, temp_min_dC, temp_max_dC);
-    for (int16_t t : s.sensor_temps_dC) {
-      if (t != ABSENT_TEMPERATURE_DC) {
-        update_min_max(t, temp_min_dC, temp_max_dC);
-      }
-    }
   }
 
   battery.info.number_of_cells = cells;

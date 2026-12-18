@@ -430,15 +430,32 @@ bool decode_block3(const uint8_t* reply, size_t len, Snapshot& s) {
   return true;
 }
 
-bool block1_is_absent(const uint8_t* reply, size_t len) {
-  const uint8_t* d = block_data(reply, len, BLOCK1_START, BLOCK1_COUNT);
+namespace {
+
+// Compares the reply's block with what the encoder sends for an empty slot.
+bool block_is_absent(const uint8_t* reply, size_t len, uint16_t start, uint16_t count,
+                     size_t (*encode)(const Snapshot*, uint8_t*)) {
+  const uint8_t* d = block_data(reply, len, start, count);
   if (!d) {
     return false;
   }
-  // Compare with what the encoder sends for an empty slot.
-  uint8_t empty[BLOCK1_COUNT * 2];
-  block1(nullptr, empty);
-  return memcmp(d, empty, sizeof(empty)) == 0;
+  uint8_t empty[MAX_REPLY_LEN];  // larger than any block
+  const size_t n = encode(nullptr, empty);
+  return memcmp(d, empty, n) == 0;
+}
+
+}  // namespace
+
+bool block1_is_absent(const uint8_t* reply, size_t len) {
+  return block_is_absent(reply, len, BLOCK1_START, BLOCK1_COUNT, block1);
+}
+
+bool block2_is_absent(const uint8_t* reply, size_t len) {
+  return block_is_absent(reply, len, BLOCK2_START, BLOCK2_COUNT, block2);
+}
+
+bool block3_is_absent(const uint8_t* reply, size_t len) {
+  return block_is_absent(reply, len, BLOCK3_START, BLOCK3_COUNT, block3);
 }
 
 }  // namespace givenergy_lv

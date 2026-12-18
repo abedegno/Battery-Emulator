@@ -115,6 +115,11 @@ bool decode_block3(const uint8_t* reply, size_t len, Snapshot& s);
 // True for a valid block 1 reply from an empty slot: all zeros, with 0xF556 (-273.0 degrees C) in
 // the five temperature fields.
 bool block1_is_absent(const uint8_t* reply, size_t len);
+// The same for blocks 2 and 3: block 2 all zeros, block 3 all zeros but for 0xF556 in its two
+// temperatures. A master that has lost a pack zeroes that pack's record and then answers for it with
+// these, the same as for a slot that never held a pack.
+bool block2_is_absent(const uint8_t* reply, size_t len);
+bool block3_is_absent(const uint8_t* reply, size_t len);
 
 }  // namespace givenergy_lv
 

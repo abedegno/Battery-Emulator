@@ -17,8 +17,8 @@
 // required, and the charge limit is 0 for the few minutes after a top-up while the charge voltage
 // steps back down. The battery switches its own MOSFETs.
 //
-// The 56.0 V daily charge voltage and the 60 second pack scan were taken as starting points from
-// givbridge (open-giv/givbridge, MIT licence), with thanks.
+// The 60 second pack scan, and the 56.0 V daily charge voltage the defaults started from, were taken
+// from givbridge (open-giv/givbridge, MIT licence), with thanks.
 class GivEnergyLvBattery : public RS485Battery {
  public:
   GivEnergyLvBattery() = default;
@@ -43,6 +43,8 @@ class GivEnergyLvBattery : public RS485Battery {
   bool topup_requested() const { return topup_request; }
   // False when every_days is 0, so the schedule never starts a top-up.
   bool topup_schedule_on() const { return user_selected_givenergy_lv_topup.every_days != 0; }
+  // True while the battery reports full (see givenergy_lv::FullRule).
+  bool reports_full() const { return full_rule.full(); }
   // True while charging is paused after a top-up (see TopUp::charge_paused).
   bool topup_charge_paused() const { return topup.charge_paused(); }
   // The charge voltage sent now, in dV.
@@ -64,10 +66,12 @@ class GivEnergyLvBattery : public RS485Battery {
   // The charge voltage comes from the top-up controller, with the settings in
   // user_selected_givenergy_lv_topup, read each second.
   givenergy_lv::TopUp topup;
+  // The one full signal for the top-up, bms_reports_full and the state of charge cap.
+  givenergy_lv::FullRule full_rule;
   bool topup_request = false;
   // False when rs485_begin failed: the module then never reads or writes Serial2.
   bool port_ready = false;
-  uint16_t charge_voltage = givenergy_lv::PROVISIONAL_DAILY_DV;
+  uint16_t charge_voltage = givenergy_lv::DEFAULT_DAILY_DV;
   // The alive counter is refreshed only by a new good holding reply, so the state of charge,
   // voltage and limits cannot freeze while block reads alone still succeed.
   unsigned long holding_good_seen_ms = 0;

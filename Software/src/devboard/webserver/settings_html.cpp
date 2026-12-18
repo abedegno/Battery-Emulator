@@ -1752,7 +1752,7 @@ static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
           <input type='number' name='GELVCVL' value="%GELVCVL%" min="50.0" max="56.9" step="0.1" />
 
           <label>Top-up charge voltage (V): </label>
-          <input type='number' name='GELVTOPV' value="%GELVTOPV%" min="50.0" max="57.4" step="0.1" />
+          <input type='number' name='GELVTOPV' value="%GELVTOPV%" min="50.0" max="57.6" step="0.1" />
 
           <label>Days without a full charge before a top-up (0 for off): </label>
           <input type='number' name='GELVFCDAYS' value="%GELVFCDAYS%" min="0" max="60" step="1" />
@@ -1765,7 +1765,8 @@ static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
 
           <p style='grid-column: span 2;'>The battery must run firmware 3022: with any other version it is
           still read, but charging and discharging are blocked until every pack has been updated. The top-up
-          voltage is capped at 57.4 V, below the pack over-voltage alarm of firmware 3022. A top-up also starts
+          voltage is capped at 57.6 V: just above the pack over-voltage alarm of firmware 3022 (57.5 V), which
+          puts its count at full, and below its pack protection (58.0 V). A top-up also starts
           whenever the battery asks for a full charge. The battery's own limits set the charge current, except
           that charging pauses after a top-up until the charge voltage is back at the daily voltage.</p>
         </div>

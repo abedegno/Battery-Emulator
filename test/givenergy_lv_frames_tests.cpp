@@ -388,3 +388,50 @@ TEST(GivEnergyLvFrames, AbsentSlotIsRecognised) {
   const std::vector<uint8_t> device1 = reply_to(kBlock1Poll, captured_snapshot());
   EXPECT_FALSE(givenergy_lv::block1_is_absent(device1.data(), device1.size()));
 }
+
+// When firmware 3022 loses a pack it zeroes that pack's whole record (register_protocol.c:1829-1834)
+// and goes on answering for it. Its block replies are built from the record at
+// pack_coordination.c:773-880: every field is copied from the record, except the temperatures,
+// which are the record's value less 0xAAA, so 0xF556 from a zeroed record. That gives block 2 all
+// zeros and block 3 all zeros but for its two temperatures, the same as the encoder's empty slot.
+namespace {
+
+std::vector<uint8_t> zeroed_record_reply(uint8_t device, uint16_t start, uint16_t count) {
+  std::vector<uint8_t> frame = {device, 0x04, static_cast<uint8_t>(start >> 8), static_cast<uint8_t>(start & 0xFF)};
+  std::vector<uint8_t> data(count * 2, 0);
+  if (start == givenergy_lv::BLOCK3_START) {
+    data[32] = 0xF5;  // the maximum temperature
+    data[33] = 0x56;
+    data[34] = 0xF5;  // the minimum temperature
+    data[35] = 0x56;
+  }
+  frame.insert(frame.end(), data.begin(), data.end());
+  return with_crc(frame);
+}
+
+}  // namespace
+
+TEST(GivEnergyLvFrames, EmptyBlocks2And3MatchTheFirmwaresZeroedRecord) {
+  const givenergy_lv::Snapshot s = captured_snapshot();
+  const auto block2 = zeroed_record_reply(3, givenergy_lv::BLOCK2_START, givenergy_lv::BLOCK2_COUNT);
+  const auto block3 = zeroed_record_reply(4, givenergy_lv::BLOCK3_START, givenergy_lv::BLOCK3_COUNT);
+  EXPECT_EQ(block2, kCapturedEmptyBlock2Device3);
+  EXPECT_EQ(block3, kCapturedEmptyBlock3Device4);
+  EXPECT_EQ(reply_to(with_crc({0x03, 0x04, 0x00, 0x15, 0x00, 0x13}), s), block2);
+  EXPECT_EQ(reply_to(with_crc({0x04, 0x04, 0x00, 0x28, 0x00, 0x14}), s), block3);
+}
+
+TEST(GivEnergyLvFrames, EmptyBlocks2And3AreRecognised) {
+  EXPECT_TRUE(givenergy_lv::block2_is_absent(kCapturedEmptyBlock2Device3.data(), kCapturedEmptyBlock2Device3.size()));
+  EXPECT_TRUE(givenergy_lv::block3_is_absent(kCapturedEmptyBlock3Device4.data(), kCapturedEmptyBlock3Device4.size()));
+  EXPECT_FALSE(givenergy_lv::block2_is_absent(kCapturedBlock2.data(), kCapturedBlock2.size()));
+  EXPECT_FALSE(givenergy_lv::block3_is_absent(kCapturedBlock3.data(), kCapturedBlock3.size()));
+  // Each wants its own block: an empty block 3 is not an empty block 2, nor a block 1.
+  EXPECT_FALSE(givenergy_lv::block2_is_absent(kCapturedEmptyBlock3Device4.data(), kCapturedEmptyBlock3Device4.size()));
+  EXPECT_FALSE(givenergy_lv::block1_is_absent(kCapturedEmptyBlock3Device4.data(), kCapturedEmptyBlock3Device4.size()));
+  EXPECT_FALSE(givenergy_lv::block3_is_absent(kCapturedEmptyBlock2Device3.data(), kCapturedEmptyBlock2Device3.size()));
+  // A bad CRC is not an empty block.
+  std::vector<uint8_t> bad = kCapturedEmptyBlock2Device3;
+  bad.back() ^= 0xFF;
+  EXPECT_FALSE(givenergy_lv::block2_is_absent(bad.data(), bad.size()));
+}

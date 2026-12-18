@@ -67,8 +67,20 @@ class GivEnergyLvTopUpTest : public ::testing::Test {
     ASSERT_EQ(t.state(), TopUpState::Idle);
   }
 
+  // Fixed settings, so that these tests of the controller's logic do not move with the defaults
+  // (which the settings tests check).
+  static TopUpSettings fixed_settings() {
+    TopUpSettings f;
+    f.daily_dV = 560;
+    f.topup_dV = 568;
+    f.every_days = 7;
+    f.hold_min = 30;
+    f.limit_h = 6;
+    return f;
+  }
+
   TopUp t;
-  TopUpSettings s;
+  TopUpSettings s = fixed_settings();
   unsigned long now_ = 0;
   uint16_t last_ = 0;
 };
@@ -169,10 +181,10 @@ TEST_F(GivEnergyLvTopUpTest, HoldsThirtyMinutesAtFullThenDrops) {
   EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 2);
 }
 
-TEST_F(GivEnergyLvTopUpTest, CappedBelowTheAlarm) {
+TEST_F(GivEnergyLvTopUpTest, CappedBelowThePackProtection) {
   s.topup_dV = 580;
-  EXPECT_EQ(givenergy_lv::TOPUP_CAP_DV, 574);
-  EXPECT_EQ(tick(false, true), 574);
+  EXPECT_EQ(givenergy_lv::TOPUP_CAP_DV, 576);
+  EXPECT_EQ(tick(false, true), 576);
 }
 
 TEST_F(GivEnergyLvTopUpTest, TimeLimitWithZeroChargeLimit) {
@@ -333,31 +345,6 @@ TEST_F(GivEnergyLvTopUpTest, ShortDipUnderLoadDoesNotDragTheVoltageDown) {
   EXPECT_EQ(last_, 564);  // settled one step above the rebounded pack
 }
 
-TEST(GivEnergyLvTopUpFull, FullFromTheAlarmOrAPackLatch) {
-  givenergy_lv::PackState packs[3]{};
-  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
-  EXPECT_TRUE(givenergy_lv::battery_full(0x0004, packs, 3));  // HR20 bit 2
-  EXPECT_FALSE(givenergy_lv::battery_full(0x0008, packs, 3));
-
-  packs[1].present = true;
-  packs[1].blocks_read = givenergy_lv::BLOCKS_2_AND_3;
-  packs[1].snap.full_capacity_cAh = 14766;
-  packs[1].snap.remaining_cAh = 14765;
-  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
-  packs[1].snap.remaining_cAh = 14766;
-  EXPECT_TRUE(givenergy_lv::battery_full(0, packs, 3));
-
-  // A pack not fully read, or with no capacity, does not count.
-  packs[1].blocks_read = givenergy_lv::block_bit(1) | givenergy_lv::block_bit(2);
-  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
-  packs[1].blocks_read = givenergy_lv::BLOCKS_2_AND_3;
-  packs[1].present = false;
-  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));
-  packs[2].present = true;
-  packs[2].blocks_read = givenergy_lv::BLOCKS_2_AND_3;
-  EXPECT_FALSE(givenergy_lv::battery_full(0, packs, 3));  // 0 >= 0 but no capacity
-}
-
 TEST(GivEnergyLvTopUpFull, RequestOnlyFromFirmware3018) {
   EXPECT_FALSE(givenergy_lv::battery_requests_full(0x0001, 3017));
   EXPECT_TRUE(givenergy_lv::battery_requests_full(0x0001, 3018));
@@ -399,7 +386,7 @@ TEST_F(GivEnergyLvTopUpTest, FirstTickWithAPackAtRestGivesTheDailyVoltage) {
 }
 
 TEST_F(GivEnergyLvTopUpTest, FirstTickIsCappedAtTheTopUpCap) {
-  EXPECT_EQ(tick(false, false, 580), 574);
+  EXPECT_EQ(tick(false, false, 580), 576);
 }
 
 TEST_F(GivEnergyLvTopUpTest, RaisedDailySettingStaysAboveThePack) {
@@ -477,4 +464,56 @@ TEST_F(GivEnergyLvTopUpTest, TimeoutWithoutFullDoesNotPauseCharging) {
   run_until(6 * HOUR_MS, false, true, 568);
   ASSERT_EQ(t.state(), TopUpState::Idle);
   EXPECT_FALSE(t.charge_paused());
+}
+
+// A firmware block drops a top-up under way: Idle, no pause, no event, and the next tick starts
+// again as the first one does, above the pack.
+TEST_F(GivEnergyLvTopUpTest, AbandonDropsATopUpUnderWay) {
+  tick(false, true, 550);
+  ASSERT_EQ(t.state(), TopUpState::Charging);
+  ASSERT_EQ(last_, 568);
+  t.abandon();
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(t.reason(), TopUpReason::None);
+  EXPECT_FALSE(t.charge_paused());
+  EXPECT_FALSE(raised(EVENT_TOPUP_START));
+  EXPECT_FALSE(raised(EVENT_TOPUP_END));
+  EXPECT_FALSE(raised(EVENT_TOPUP_TIMEOUT));
+
+  // On resume with the pack at 56.5 V: one step above it, not the top-up voltage and not the daily
+  // voltage, and no new top-up, as the request has not risen again.
+  now_ += 10 * MINUTE_MS;
+  EXPECT_EQ(tick(false, true, 565), 566);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  EXPECT_EQ(get_event_pointer(EVENT_TOPUP_START)->occurences, 1);
+  // With the pack at rest the first tick gives the daily voltage.
+  t.abandon();
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, REST_DV), 560);
+}
+
+TEST_F(GivEnergyLvTopUpTest, AbandonEndsTheChargingPause) {
+  complete_topup(566);
+  ASSERT_TRUE(t.charge_paused());
+  t.abandon();
+  EXPECT_FALSE(t.charge_paused());
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  now_ += SECOND_MS;
+  EXPECT_EQ(tick(false, false, 566), 567);  // the first tick's floor, above the pack
+  EXPECT_FALSE(t.charge_paused());
+}
+
+TEST_F(GivEnergyLvTopUpTest, AbandonKeepsTheHoursSinceFull) {
+  tick(false, false);
+  run_until(3 * DAY_MS, false, false, REST_DV, MINUTE_MS);
+  ASSERT_EQ(t.hours_since_full(), 72u);
+  t.abandon();
+  now_ += SECOND_MS;
+  tick(false, false);
+  EXPECT_EQ(t.hours_since_full(), 72u);
+  run_until(now_ + 4 * DAY_MS - HOUR_MS, false, false, REST_DV, MINUTE_MS);
+  EXPECT_EQ(t.state(), TopUpState::Idle);
+  run_until(now_ + HOUR_MS, false, false, REST_DV, MINUTE_MS);
+  EXPECT_EQ(t.state(), TopUpState::Charging);  // due after 7 days in all
+  EXPECT_EQ(t.reason(), TopUpReason::Schedule);
 }

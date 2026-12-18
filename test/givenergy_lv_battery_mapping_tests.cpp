@@ -193,20 +193,67 @@ TEST(GivEnergyLvMapping, SohAndCapacityOverAllPacks) {
 TEST(GivEnergyLvMapping, ChargeVoltageIsPassedOn) {
   Mapped m(holding_snapshot(), {pack_snapshot(0, 3300)}, 568);
   EXPECT_EQ(m.battery.info.max_design_voltage_dV, 568);
-  EXPECT_EQ(m.battery.info.min_design_voltage_dV, 480);
+  // 45.0 V: the battery's own pack under-voltage alarm, so its own discharge limit ends a discharge.
+  EXPECT_EQ(m.battery.info.min_design_voltage_dV, 450);
+  EXPECT_EQ(givenergy_lv::MIN_DESIGN_VOLTAGE_DV, 450);
 }
 
-TEST(GivEnergyLvMapping, FullAndEmptyFlags) {
+TEST(GivEnergyLvMapping, FullComesFromTheFullRuleAndEmptyFromHr20Bit3) {
   Snapshot holding = holding_snapshot();
-  holding.alarms = 0x04;
-  Mapped full(holding, {pack_snapshot(0, 3300)});
-  EXPECT_TRUE(full.battery.status.bms_reports_full);
-  EXPECT_FALSE(full.battery.status.bms_reports_empty);
+  holding.alarms = 0x04;  // HR20 bit 2 alone is not full: the full rule decides
+  Mapped bit2(holding, {pack_snapshot(0, 3300)});
+  EXPECT_FALSE(bit2.battery.status.bms_reports_full);
+  givenergy_lv::FullSignal full;
+  full.full = true;
+  givenergy_lv::map_to_datalayer(bit2.poller, bit2.battery, 560, false, full);
+  EXPECT_TRUE(bit2.battery.status.bms_reports_full);
+  EXPECT_FALSE(bit2.battery.status.bms_reports_empty);
 
   holding.alarms = 0x08;
   Mapped empty(holding, {pack_snapshot(0, 3300)});
   EXPECT_FALSE(empty.battery.status.bms_reports_full);
   EXPECT_TRUE(empty.battery.status.bms_reports_empty);
+}
+
+// HR21 reads 100 % before the battery's own full point, so the state of charge is held at
+// 99.00 % until the battery reports full, and is 100 % while it does.
+TEST(GivEnergyLvMapping, StateOfChargeHeldAt99UntilFull) {
+  Snapshot holding = holding_snapshot();
+  holding.soc_pct = 100;
+  Mapped m(holding, {pack_snapshot(0, 3300)});
+  EXPECT_EQ(m.battery.status.real_soc, 9900);
+  givenergy_lv::FullSignal full;
+  full.full = true;
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, full);
+  EXPECT_EQ(m.battery.status.real_soc, 10000);
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
+  EXPECT_EQ(m.battery.status.real_soc, 9900);
+
+  holding.soc_pct = 99;
+  Mapped at99(holding, {pack_snapshot(0, 3300)});
+  EXPECT_EQ(at99.battery.status.real_soc, 9900);
+  holding.soc_pct = 98;  // below the cap, a full signal still gives 100 %
+  Mapped at98(holding, {pack_snapshot(0, 3300)});
+  EXPECT_EQ(at98.battery.status.real_soc, 9800);
+  givenergy_lv::map_to_datalayer(at98.poller, at98.battery, 560, false, full);
+  EXPECT_EQ(at98.battery.status.real_soc, 10000);
+}
+
+TEST(GivEnergyLvMapping, ProtectionHoldRaisesCautionWithBit2) {
+  init_events();
+  reset_all_events();
+  Snapshot holding = holding_snapshot();
+  holding.alarms = 0x04;
+  Mapped m(holding, {pack_snapshot(0, 3300)});
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
+  givenergy_lv::FullSignal hold;
+  hold.protection_hold = true;
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, hold);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_ACTIVE);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->data, 0x04);
+  EXPECT_FALSE(m.battery.status.bms_reports_full);
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
 }
 
 TEST(GivEnergyLvMapping, UnsupportedFirmwareBlocksWithAnErrorRaisedOnce) {
@@ -294,13 +341,18 @@ TEST(GivEnergyLvMapping, ThirtyTwoCellsForTwoPacks) {
   EXPECT_EQ(m.battery.status.cell_max_voltage_mV, 3415);
 }
 
-TEST(GivEnergyLvMapping, TemperaturesFromBlocks1And3) {
+// Block 3's extremes cover sensors 0 to 3, which the battery's own temperature checks use. Block 1's
+// sensor 4 is the board's ambient sensor: at 51.0 degrees C it would have stopped both directions.
+TEST(GivEnergyLvMapping, TemperaturesFromBlock3Only) {
   Snapshot a = pack_snapshot(0, 3300);
-  a.sensor_temps_dC[2] = 312;  // a block 1 sensor above block 3's maximum
+  a.sensor_temps_dC[4] = 510;  // the ambient sensor
+  a.sensor_temps_dC[2] = 312;  // block 1 is not used at all
+  a.temp_max_dC = 300;
   Snapshot b = pack_snapshot(0, 3300);
   b.temp_min_dC = 41;
+  b.sensor_temps_dC[0] = -50;
   Mapped m(holding_snapshot(), {a, b});
-  EXPECT_EQ(m.battery.status.temperature_max_dC, 312);
+  EXPECT_EQ(m.battery.status.temperature_max_dC, 300);
   EXPECT_EQ(m.battery.status.temperature_min_dC, 41);
 }
 
@@ -421,4 +473,231 @@ TEST(GivEnergyLvMapping, OnlyCompletePacksCount) {
   EXPECT_EQ(b.status.current_dA, 200);
   EXPECT_EQ(b.status.cell_min_voltage_mV, 3300);
   EXPECT_EQ(b.info.rated_capacity_cAh, 16000u);
+}
+
+namespace {
+
+// A fake stack on a line whose clock runs on between calls, with the full rule updated once a
+// second as the battery class does. The snapshots can be changed between calls.
+struct RuleStack {
+  Poller poller;
+  givenergy_lv::FullRule rule;
+  Snapshot holding = holding_snapshot();
+  std::vector<Snapshot> packs;
+  unsigned long now = 1000;
+  std::deque<std::pair<unsigned long, std::vector<uint8_t>>> line;
+
+  explicit RuleStack(size_t count) : packs(count, pack_snapshot(0, 3300)) {}
+
+  void run_ms(unsigned long ms) {
+    const unsigned long end = now + ms;
+    for (; now < end; now++) {
+      while (!line.empty() && line.front().first <= now) {
+        poller.on_bytes(line.front().second.data(), line.front().second.size(), now);
+        line.pop_front();
+      }
+      if (now % 1000 == 0) {
+        rule.update(now, poller);
+      }
+      uint8_t out[givenergy_lv::REQUEST_LEN];
+      if (poller.next_request(now, out) == 0) {
+        continue;
+      }
+      const uint8_t device = out[0];
+      const bool holding_read = out[1] == 3;
+      const bool is_pack = device >= 1 && device <= packs.size();
+      std::vector<uint8_t> req(out, out + givenergy_lv::REQUEST_LEN);
+      req[0] = holding_read || is_pack ? 1 : 2;
+      fix_crc(req);
+      const Snapshot& snap = holding_read || !is_pack ? holding : packs[device - 1];
+      uint8_t reply[givenergy_lv::MAX_REPLY_LEN];
+      const size_t len = givenergy_lv::build_reply(req.data(), snap, reply);
+      if (len == 0) {
+        continue;
+      }
+      std::vector<uint8_t> frame(reply, reply + len);
+      frame[0] = device;
+      fix_crc(frame);
+      line.emplace_back(now + 60, frame);
+    }
+  }
+
+  // Runs until the first good holding reply, then for ms more.
+  unsigned long run_from_first_reply(unsigned long ms) {
+    while (poller.holding_good_ms() == 0) {
+      run_ms(1);
+    }
+    const unsigned long first = poller.holding_good_ms();
+    run_ms(first + ms - now);
+    return first;
+  }
+
+  void latch(size_t index) { packs[index].remaining_cAh = packs[index].full_capacity_cAh; }
+  bool full() const { return rule.signal().full; }
+  bool hold() const { return rule.signal().protection_hold; }
+};
+
+}  // namespace
+
+TEST(GivEnergyLvFullRule, NothingBeforeTheFirstHoldingReply) {
+  RuleStack stack(1);
+  stack.rule.update(5000, stack.poller);
+  EXPECT_FALSE(stack.full());
+  EXPECT_FALSE(stack.hold());
+}
+
+// At boot HR20 bit 2 comes with both switches open for about 16 s. Nothing counts in the
+// first minute after the first good holding reply, neither full nor a protection hold.
+TEST(GivEnergyLvFullRule, BootBit2IsNotFull) {
+  RuleStack stack(1);
+  stack.holding.alarms = 0x04;
+  stack.holding.status = 0x000F;  // both switch bits clear
+  stack.run_from_first_reply(16000);
+  EXPECT_FALSE(stack.full());
+  EXPECT_FALSE(stack.hold());
+  stack.holding.alarms = 0;
+  stack.holding.status = 0x00CF;
+  stack.run_ms(50000);
+  EXPECT_FALSE(stack.full());
+  EXPECT_FALSE(stack.hold());
+}
+
+TEST(GivEnergyLvFullRule, NoFullInTheFirstMinuteEvenFromTheLatch) {
+  RuleStack stack(1);
+  stack.latch(0);
+  stack.run_from_first_reply(59000);
+  ASSERT_TRUE(stack.poller.pack(1).complete());
+  EXPECT_FALSE(stack.full());
+  stack.run_ms(2000);
+  EXPECT_TRUE(stack.full());
+}
+
+TEST(GivEnergyLvFullRule, Block2LatchIsFullAtOnce) {
+  RuleStack stack(1);
+  stack.run_from_first_reply(70000);
+  EXPECT_FALSE(stack.full());
+  stack.latch(0);
+  stack.run_ms(5000);
+  EXPECT_TRUE(stack.full());
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 1;  // the count settles a step below
+  stack.run_ms(5000);
+  EXPECT_FALSE(stack.full());
+}
+
+// The other way in: HR20 bit 2, the pack over-voltage alarm, with both switches closed (HR19 bits 6
+// and 7) for a minute. With a switch bit clear it is a protection hold instead, and the minute
+// starts again once both are closed.
+TEST(GivEnergyLvFullRule, Hr20Bit2WithBothSwitchesClosedForAMinuteIsFull) {
+  RuleStack stack(1);
+  stack.run_from_first_reply(90000);
+  stack.holding.alarms = 0x04;
+  stack.run_ms(57000);
+  EXPECT_FALSE(stack.full());
+  EXPECT_FALSE(stack.hold());
+  stack.run_ms(7000);  // a holding reply every 2 s and an update every second: within 3 s of the change
+  EXPECT_TRUE(stack.full());
+  EXPECT_FALSE(stack.hold());
+
+  for (uint16_t status : {0x004F, 0x008F}) {  // the charge switch open, then the discharge switch
+    stack.holding.status = status;
+    stack.run_ms(5000);
+    EXPECT_FALSE(stack.full()) << status;
+    EXPECT_TRUE(stack.hold()) << status;
+    stack.holding.status = 0x00CF;
+    stack.run_ms(30000);
+    EXPECT_FALSE(stack.full()) << status;
+    EXPECT_FALSE(stack.hold()) << status;
+    stack.run_ms(35000);
+    EXPECT_TRUE(stack.full()) << status;
+  }
+
+  stack.holding.alarms = 0;
+  stack.run_ms(5000);
+  EXPECT_FALSE(stack.full());
+}
+
+// In a stack full needs every pack present and read to be at full, so a top-up's hold starts at
+// the last pack's latch.
+TEST(GivEnergyLvFullRule, EveryPackMustBeFull) {
+  RuleStack stack(2);
+  stack.run_from_first_reply(70000);  // past the first scan, so both packs are read
+  ASSERT_TRUE(stack.poller.pack(2).complete());
+  stack.latch(0);
+  stack.run_ms(10000);
+  EXPECT_TRUE(givenergy_lv::pack_full(stack.poller.pack(1)));
+  EXPECT_FALSE(givenergy_lv::every_pack_full(stack.poller));
+  EXPECT_FALSE(stack.full());
+  stack.latch(1);
+  stack.run_ms(10000);
+  EXPECT_TRUE(givenergy_lv::every_pack_full(stack.poller));
+  EXPECT_TRUE(stack.full());
+}
+
+TEST(GivEnergyLvFullRule, PackFullNeedsAFullyReadPackWithCapacity) {
+  givenergy_lv::PackState pack{};
+  pack.present = true;
+  pack.blocks_read = givenergy_lv::BLOCKS_2_AND_3;
+  pack.snap.full_capacity_cAh = 14766;
+  pack.snap.remaining_cAh = 14765;
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));
+  pack.snap.remaining_cAh = 14766;
+  EXPECT_TRUE(givenergy_lv::pack_full(pack));
+  pack.blocks_read = givenergy_lv::block_bit(1) | givenergy_lv::block_bit(2);
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));
+  pack.blocks_read = givenergy_lv::BLOCKS_2_AND_3;
+  pack.present = false;
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));
+  pack.present = true;
+  pack.snap.full_capacity_cAh = 0;
+  pack.snap.remaining_cAh = 0;
+  EXPECT_FALSE(givenergy_lv::pack_full(pack));            // 0 >= 0 but no capacity
+  EXPECT_FALSE(givenergy_lv::every_pack_full(Poller()));  // no pack read
+}
+
+// HR19's switch bits are the master's own, and the master's full latch opens its own charge switch
+// with no protection at all. So no protection hold while device 1's block 2 latch is set, even when
+// another pack has not latched and the stack is not full.
+TEST(GivEnergyLvFullRule, NoProtectionHoldWhileTheMastersOwnLatchIsSet) {
+  RuleStack stack(2);
+  stack.run_from_first_reply(70000);
+  ASSERT_TRUE(stack.poller.pack(2).complete());
+  stack.holding.alarms = 0x04;
+  stack.holding.status = 0x004F;  // the master's charge switch open
+  stack.latch(0);
+  stack.run_ms(10000);
+  EXPECT_FALSE(stack.hold());
+  EXPECT_FALSE(stack.full());
+
+  // The other pack's latch does not stand in for the master's.
+  stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 100;
+  stack.latch(1);
+  stack.run_ms(10000);
+  EXPECT_TRUE(stack.hold());
+  EXPECT_FALSE(stack.full());
+}
+
+// The battery class's use of the rule: the state of charge, bms_reports_full and the caution follow
+// it through map_to_datalayer.
+TEST(GivEnergyLvFullRule, MappingFollowsTheRule) {
+  init_events();
+  reset_all_events();
+  RuleStack stack(1);
+  stack.holding.soc_pct = 100;
+  stack.run_from_first_reply(70000);
+  DATALAYER_BATTERY_TYPE battery;
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
+  EXPECT_EQ(battery.status.real_soc, 9900);
+  EXPECT_FALSE(battery.status.bms_reports_full);
+  stack.holding.alarms = 0x04;
+  stack.run_ms(65000);
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
+  EXPECT_EQ(battery.status.real_soc, 10000);
+  EXPECT_TRUE(battery.status.bms_reports_full);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
+  stack.holding.status = 0x008F;  // the discharge switch held open
+  stack.run_ms(3000);
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
+  EXPECT_EQ(battery.status.real_soc, 9900);
+  EXPECT_FALSE(battery.status.bms_reports_full);
+  EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_ACTIVE);
 }

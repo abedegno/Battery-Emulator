@@ -2,7 +2,6 @@
 #include "GIVENERGY-LV-TOPUP.h"
 
 #include "../devboard/utils/events.h"
-#include "GIVENERGY-LV-MAPPING.h"
 
 namespace givenergy_lv {
 
@@ -21,29 +20,6 @@ uint16_t min16(uint16_t a, uint16_t b) {
 }
 
 }  // namespace
-
-bool pack_full(const PackState& p) {
-  return p.present && p.complete() && p.snap.full_capacity_cAh > 0 && p.snap.remaining_cAh >= p.snap.full_capacity_cAh;
-}
-
-bool battery_full(uint16_t hr20, const PackState* packs, uint8_t count) {
-  if (hr20 & ALARM_OVER_VOLTAGE) {
-    return true;
-  }
-  for (uint8_t i = 0; i < count; i++) {
-    if (pack_full(packs[i])) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool battery_full(const Poller& p) {
-  if (p.holding_good_ms() == 0) {
-    return false;
-  }
-  return battery_full(p.holding().alarms, p.packs(), LAST_DEVICE);
-}
 
 bool battery_requests_full(uint16_t hr15, uint16_t hr13) {
   return hr13 >= FIRST_REQUEST_FIRMWARE && (hr15 & HR15_REQUEST) != 0;
@@ -161,6 +137,15 @@ uint16_t TopUp::tick(unsigned long now_ms, bool full, bool request, uint16_t pac
     charge_paused_ = false;
   }
   return voltage_dV_;
+}
+
+void TopUp::abandon(uint8_t battery) {
+  state_ = TopUpState::Idle;
+  reason_ = TopUpReason::None;
+  charge_paused_ = false;
+  started_ = false;
+  clear_event(EVENT_TOPUP_START, battery);
+  clear_event(EVENT_TOPUP_END, battery);
 }
 
 void TopUp::start(TopUpReason why, uint32_t now, uint8_t battery) {

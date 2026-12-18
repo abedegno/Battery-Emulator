@@ -20,7 +20,8 @@ constexpr const char* KEY_HOLD_MIN = "GELVHOLDM";     // minutes held at the top
 constexpr const char* KEY_LIMIT_H = "GELVLIMH";       // hours after which any top-up ends
 
 // The ranges a save must keep to. The top-up voltage starts at the daily voltage and ends at
-// TOPUP_CAP_DV, 57.4 V, below the pack over-voltage alarm of firmware 3022.
+// TOPUP_CAP_DV, 57.6 V, just above the pack over-voltage alarm of firmware 3022 and below its pack
+// protection.
 constexpr uint16_t DAILY_MIN_DV = 500;
 constexpr uint16_t DAILY_MAX_DV = 569;
 constexpr uint16_t TOPUP_MAX_DV = TOPUP_CAP_DV;
