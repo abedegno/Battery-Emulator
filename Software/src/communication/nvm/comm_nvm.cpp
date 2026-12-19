@@ -2,7 +2,8 @@
 #include <esp_phy_init.h>  // esp_phy_erase_cal_data_in_nvs()
 #include "../../battery/BATTERIES.h"
 #include "../../battery/Battery.h"
-#ifndef SMALL_FLASH_DEVICE  // Chargers are left out of the small flash devices
+#ifndef SMALL_FLASH_DEVICE  // Chargers and the GivEnergy LV battery are left out of the small flash devices
+#include "../../battery/GIVENERGY-LV-SETTINGS.h"
 #include "../../charger/CanCharger.h"
 #endif  // SMALL_FLASH_DEVICE
 #include "../../communication/can/comm_can.h"
@@ -208,6 +209,7 @@ void init_stored_settings() {
   user_selected_accept_inverter_reboot = settings.getBool("INVACCREB", false);
 #ifndef SMALL_FLASH_DEVICE
   user_selected_givenergy_lv_serial = settings.getString("GIVSERIAL").c_str();
+  user_selected_givenergy_lv_topup = givenergy_lv::load_topup_settings(settings);
 #endif  // SMALL_FLASH_DEVICE
   // Watchdog period the inverter last told us about, or the default if it never has
   inverter_modbus_watchdog_timeout_s = settings.getUInt("INVWDTMO", MODBUS_INV_WATCHDOG_DEFAULT_S);

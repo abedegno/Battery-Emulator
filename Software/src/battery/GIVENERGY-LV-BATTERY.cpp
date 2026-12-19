@@ -45,14 +45,34 @@ void GivEnergyLvBattery::setup() {
 
 void GivEnergyLvBattery::update_values() {
   uint32_t capacity_Wh = 0;
+  const givenergy_lv::StackCheck stack = givenergy_lv::check_stack(poller);
   if (poller.holding_good_ms() == 0) {
-    capacity_Wh = givenergy_lv::map_to_datalayer(poller, datalayer.battery, CHARGE_VOLTAGE_DV);
+    // The top-up only runs once the battery has answered: until then no hours are counted and
+    // nothing starts, as there is no battery data to act on.
+    charge_voltage = user_selected_givenergy_lv_topup.daily_dV;
+    capacity_Wh = givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage);
   } else {
     // Until every pack has been read on firmware 3022, the mapping blocks both directions.
-    full_rule.update(millis(), poller);
-    capacity_Wh = givenergy_lv::map_to_datalayer(poller, datalayer.battery, CHARGE_VOLTAGE_DV, full_rule.signal());
+    const unsigned long now_ms = millis();
+    full_rule.update(now_ms, poller);
+    const givenergy_lv::Snapshot& hr = poller.holding();
+    topup_request = givenergy_lv::battery_requests_full(hr.hr15, hr.firmware);
+    if (stack.firmware == givenergy_lv::FirmwareCheck::Unsupported) {
+      // A top-up under way is dropped, with no pause after it, so that it does not carry on once
+      // the battery has been updated.
+      topup.abandon(battery_index);
+      charge_voltage = user_selected_givenergy_lv_topup.daily_dV;
+      capacity_Wh =
+          givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage, false, full_rule.signal());
+    } else {
+      // While packs are still being read the stack is not full, so a hold cannot start.
+      charge_voltage = topup.tick(now_ms, stack.ready() && full_rule.full(), topup_request, hr.voltage_cV / 10,
+                                  user_selected_givenergy_lv_topup, battery_index);
+      capacity_Wh = givenergy_lv::map_to_datalayer(poller, datalayer.battery, charge_voltage, topup.charge_paused(),
+                                                   full_rule.signal());
+    }
   }
-  datalayer.system.status.battery_allows_contactor_closing = givenergy_lv::check_stack(poller).ready();
+  datalayer.system.status.battery_allows_contactor_closing = stack.ready();
   // The stack's full capacity, from the packs read. It keeps its last value while none is.
   if (capacity_Wh != 0) {
     datalayer.battery.info.total_capacity_Wh = capacity_Wh;
