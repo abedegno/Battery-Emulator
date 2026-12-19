@@ -3,7 +3,9 @@
 
 #include <cstring>
 #include <deque>
+#include <regex>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -197,6 +199,8 @@ class GivEnergyLvBatteryTest : public ::testing::Test {
 TEST(GivEnergyLvBattery, AppearsInTheFactoryAndUsesRs485) {
   EXPECT_STREQ(GivEnergyLvBattery::Name, "GivEnergy LV battery polled over RS485");
   EXPECT_STRNE(GivEnergyLvBattery::Name, name_for_inverter_type(InverterProtocolType::GivEnergyLV485));
+  static_assert(!std::is_copy_constructible<GivEnergyLvBattery>::value, "the renderer holds a reference");
+  static_assert(!std::is_copy_assignable<GivEnergyLvBattery>::value, "the renderer holds a reference");
   EXPECT_TRUE(battery_type_uses_rs485(BatteryType::GivEnergyLv));
   EXPECT_STREQ(name_for_battery_type(BatteryType::GivEnergyLv), GivEnergyLvBattery::Name);
   EXPECT_FALSE(battery_supports_chemistry_selection(BatteryType::GivEnergyLv));
@@ -505,4 +509,113 @@ TEST_F(GivEnergyLvBatteryTest, UpdatingTo3022ClearsTheBlock) {
   run(battery, fake, 5000);
   expect_running();
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_FIRMWARE_UNSUPPORTED)->state, EVENT_STATE_INACTIVE);
+}
+
+namespace {
+
+std::string status_page(GivEnergyLvBattery& battery) {
+  return battery.get_status_renderer().get_status_html().c_str();
+}
+
+void expect_contains(const std::string& page, const std::string& text) {
+  EXPECT_NE(page.find(text), std::string::npos) << "missing \"" << text << "\" in:\n" << page;
+}
+
+// Two capital letters then eight capital letters or digits, the shape of a battery serial.
+bool has_serial_shape(const std::string& page) {
+  return std::regex_search(page, std::regex("[A-Z]{2}[A-Z0-9]{8}"));
+}
+
+// A two-pack fake with every serial field filled.
+void fill_serials(FakeBattery& fake) {
+  fake.packs = 2;
+  std::strcpy(fake.holding.serial, "ZZ00000001");
+  std::strcpy(fake.pack.serial, "ZZ00000001");
+  std::strcpy(fake.pack2.serial, "ZZ00000002");
+}
+
+}  // namespace
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsEveryField) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.holding.alarms = 0x00FF;
+  run(battery, fake, 70000);  // past the first pack scan
+  ASSERT_EQ(battery.poller_state().pack_count(), 2);
+
+  EXPECT_TRUE(battery.get_status_renderer().renders_own_battery_data());
+  const std::string page = status_page(battery);
+  EXPECT_FALSE(battery.get_status_renderer().html_render_failed());
+  expect_contains(page, "Packs found: 2 (up to five packs are read, at device addresses 1 to 5; a sixth is not seen)");
+  expect_contains(page, "Stack firmware (HR13): 3022");
+  expect_contains(page,
+                  "Pack 1: firmware 3022, 120 cycles, design capacity 100.00 Ah, full capacity 98.00 Ah, current "
+                  "15.00 A, cell min 3280 mV, cell max 3295 mV, state of charge 63 %");
+  expect_contains(page,
+                  "Pack 2: firmware 3022, 300 cycles, design capacity 100.00 Ah, full capacity 95.00 Ah, current "
+                  "-2.50 A, cell min 3301 mV, cell max 3316 mV, state of charge 62 %");
+  expect_contains(page, "State of charge (HR21): 63 %");
+  expect_contains(page, "Current limit (HR25): 90.00 A");
+  expect_contains(page, "Charge current limit (HR26): 50.00 A");
+  expect_contains(page, "Discharge current limit (HR27): 80.00 A");
+  expect_contains(page,
+                  "Alarms (HR20): over-current, short circuit, over-voltage, under-voltage, discharge "
+                  "over-temperature, charge over-temperature, discharge under-temperature, charge "
+                  "under-temperature");
+  const auto& p = battery.poller_state();
+  expect_contains(
+      page, "Replies: " + std::to_string(p.good_replies()) + " good, " + std::to_string(p.bad_replies()) + " bad");
+  EXPECT_GT(p.good_replies(), 0u);
+  EXPECT_EQ(page.find("is not supported"), std::string::npos) << page;
+  EXPECT_EQ(page.find("Reading the packs"), std::string::npos) << page;
+
+  EXPECT_EQ(page.find("ZZ0000000"), std::string::npos);
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsTheUnsupportedFirmware) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.pack2.firmware = 3020;
+  run(battery, fake, 10000);
+  ASSERT_TRUE(battery.poller_state().pack(2).complete());
+  const std::string page = status_page(battery);
+  expect_contains(page, "Alarms (HR20): none");
+  expect_contains(page, "Pack 1: firmware 3022");
+  expect_contains(page, "Pack 2: firmware 3020");
+  expect_contains(page, "Firmware 3020 is not supported: update every pack to firmware 3022");
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsAnIncompletePackAsReading) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.pack2_answers_blocks_2_and_3 = false;
+  run(battery, fake, 70000);
+  ASSERT_TRUE(battery.poller_state().pack(2).present);
+  ASSERT_FALSE(battery.poller_state().pack(2).complete());
+  const std::string page = status_page(battery);
+  expect_contains(page, "Pack 2: reading");
+  expect_contains(page, "Reading the packs: charging and discharging are blocked until every pack has been read");
+  EXPECT_EQ(page.find("Pack 2: firmware"), std::string::npos);
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageBeforeTheBatteryAnswers) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fake.answering = false;
+  run(battery, fake, 5000);
+  const std::string page = status_page(battery);
+  expect_contains(page, "Waiting for the battery to answer");
+  expect_contains(page, "Packs found: 0");
+  EXPECT_EQ(page.find("HR21"), std::string::npos);
+  expect_contains(page, "Replies: 0 good");
 }

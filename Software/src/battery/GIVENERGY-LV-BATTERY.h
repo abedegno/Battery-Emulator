@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "GIVENERGY-LV-HTML.h"
 #include "GIVENERGY-LV-MAPPING.h"
 #include "GIVENERGY-LV-POLLER.h"
 #include "RS485Battery.h"
@@ -18,6 +19,9 @@
 class GivEnergyLvBattery : public RS485Battery {
  public:
   GivEnergyLvBattery() = default;
+  // The status page renderer holds a reference to its battery, so a copy would point at the wrong one.
+  GivEnergyLvBattery(const GivEnergyLvBattery&) = delete;
+  GivEnergyLvBattery& operator=(const GivEnergyLvBattery&) = delete;
 
   void setup() override;
   void update_values() override;
@@ -25,10 +29,11 @@ class GivEnergyLvBattery : public RS485Battery {
   void receive() override;
   // Not "via RS485": that is the name of inverter type 27, which makes the emulator act as one.
   static constexpr const char* Name = "GivEnergy LV battery polled over RS485";
+  BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
 
   // True while the battery reports full (see givenergy_lv::FullRule).
   bool reports_full() const { return full_rule.full(); }
-  // What the poller has read.
+  // What the poller has read, for the status page.
   const givenergy_lv::Poller& poller_state() const { return poller; }
 
  private:
@@ -51,6 +56,7 @@ class GivEnergyLvBattery : public RS485Battery {
   // The alive counter is refreshed only by a new good holding reply, so the state of charge,
   // voltage and limits cannot freeze while block reads alone still succeed.
   unsigned long holding_good_seen_ms = 0;
+  GivEnergyLvHtmlRenderer renderer{*this};
 };
 
 #endif
