@@ -629,6 +629,7 @@ TEST_F(GivEnergyLvBatteryTest, ChargingPausesAfterATopUpUntilTheDailyVoltage) {
   run_topup_to_the_end_of_its_hold(battery, fake);
 
   int paused_seconds = 0;
+  bool page_checked = false;
   int second = 0;
   for (; second < 40 * 60 && datalayer.battery.info.max_design_voltage_dV > 552; second++) {
     run_with_cv_inverter(battery, fake, 1000);
@@ -637,6 +638,11 @@ TEST_F(GivEnergyLvBatteryTest, ChargingPausesAfterATopUpUntilTheDailyVoltage) {
       EXPECT_EQ(datalayer.battery.status.max_charge_power_W, 0u) << "at second " << second;
       EXPECT_EQ(datalayer.battery.status.max_discharge_current_dA, 800);
       paused_seconds++;
+      if (!page_checked) {
+        const std::string page = battery.get_status_renderer().get_status_html().c_str();
+        EXPECT_NE(page.find("charging paused after top-up"), std::string::npos) << page;
+        page_checked = true;
+      }
     }
   }
   EXPECT_EQ(datalayer.battery.info.max_design_voltage_dV, 552);
@@ -646,6 +652,8 @@ TEST_F(GivEnergyLvBatteryTest, ChargingPausesAfterATopUpUntilTheDailyVoltage) {
   run_with_cv_inverter(battery, fake, 5000);
   EXPECT_EQ(datalayer.battery.status.max_charge_current_dA, 500);
   EXPECT_GT(datalayer.battery.status.max_charge_power_W, 0u);
+  const std::string page = battery.get_status_renderer().get_status_html().c_str();
+  EXPECT_EQ(page.find("charging paused"), std::string::npos) << page;
 }
 
 TEST_F(GivEnergyLvBatteryTest, NewTopUpEndsTheChargingPause) {
@@ -787,6 +795,12 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageShowsEveryField) {
                   "Alarms (HR20): over-current, short circuit, over-voltage, under-voltage, discharge "
                   "over-temperature, charge over-temperature, discharge under-temperature, charge "
                   "under-temperature");
+  expect_contains(page, "Battery asks for a full charge: no");
+  expect_contains(page, "Charge voltage sent: 55.2 V");
+  expect_contains(page, "Top-up: idle");
+  expect_contains(page, "Top-up reason: none");
+  expect_contains(page, "Hours since full: 0");
+  expect_contains(page, "Hours until due: 336");
   const auto& p = battery.poller_state();
   expect_contains(
       page, "Replies: " + std::to_string(p.good_replies()) + " good, " + std::to_string(p.bad_replies()) + " bad");
@@ -841,4 +855,37 @@ TEST_F(GivEnergyLvBatteryTest, StatusPageBeforeTheBatteryAnswers) {
   expect_contains(page, "Packs found: 0");
   EXPECT_EQ(page.find("HR21"), std::string::npos);
   expect_contains(page, "Replies: 0 good");
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsTheRequestAndTheTopUp) {
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  fill_serials(fake);
+  fake.hr15 = 0x0001;
+  run(battery, fake, 10000);
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Charging);
+  const std::string page = status_page(battery);
+  expect_contains(page, "Battery asks for a full charge: yes");
+  expect_contains(page, "Top-up: charging");
+  expect_contains(page, "Top-up reason: battery request");
+  expect_contains(page, "Charge voltage sent: 57.6 V");
+  EXPECT_FALSE(has_serial_shape(page)) << page;
+
+  fake.pack.remaining_cAh = fake.pack.full_capacity_cAh;
+  fake.pack.block2_word32 = 0x0100;
+  fake.pack2.remaining_cAh = fake.pack2.full_capacity_cAh;  // full needs every pack
+  fake.pack2.block2_word32 = 0x0100;
+  run(battery, fake, 60000);  // nothing counts as full in the first minute
+  ASSERT_EQ(battery.topup_state(), givenergy_lv::TopUpState::Holding);
+  expect_contains(status_page(battery), "Top-up: holding at full");
+}
+
+TEST_F(GivEnergyLvBatteryTest, StatusPageShowsOffWhenTheScheduleIsOff) {
+  user_selected_givenergy_lv_topup.every_days = 0;
+  GivEnergyLvBattery battery;
+  battery.setup();
+  FakeBattery fake;
+  run(battery, fake, 10000);
+  expect_contains(status_page(battery), "Hours until due: off");
 }

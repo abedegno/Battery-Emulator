@@ -34,17 +34,21 @@ class GivEnergyLvBattery : public RS485Battery {
   static constexpr const char* Name = "GivEnergy LV battery polled over RS485";
   BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
 
-  // The top-up controller's state.
+  // The top-up controller's state, for the status page.
   givenergy_lv::TopUpState topup_state() const { return topup.state(); }
   givenergy_lv::TopUpReason topup_reason() const { return topup.reason(); }
   uint32_t topup_hours_since_full() const { return topup.hours_since_full(); }
   uint32_t topup_hours_until_due() const { return topup.hours_until_due(user_selected_givenergy_lv_topup); }
   // True while the battery asks for a full charge (HR15 bit 0, from firmware 3018).
   bool topup_requested() const { return topup_request; }
+  // False when every_days is 0, so the schedule never starts a top-up.
+  bool topup_schedule_on() const { return user_selected_givenergy_lv_topup.every_days != 0; }
   // True while the battery reports full (see givenergy_lv::FullRule).
   bool reports_full() const { return full_rule.full(); }
   // True while charging is paused after a top-up (see TopUp::charge_paused).
   bool topup_charge_paused() const { return topup.charge_paused(); }
+  // The charge voltage sent now, in dV.
+  uint16_t charge_voltage_dV() const { return charge_voltage; }
   // What the poller has read, for the status page.
   const givenergy_lv::Poller& poller_state() const { return poller; }
 

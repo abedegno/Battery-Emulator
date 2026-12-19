@@ -8,12 +8,41 @@
 
 namespace {
 
+// A value in tenths, such as dV, with one decimal.
+String tenths(uint32_t value) {
+  char text[16];
+  snprintf(text, sizeof(text), "%lu.%lu", (unsigned long)(value / 10), (unsigned long)(value % 10));
+  return String(text);
+}
+
 // A value in hundredths, such as cA or cAh, with two decimals.
 String hundredths(int32_t value) {
   const unsigned long magnitude = value < 0 ? 0UL - (unsigned long)value : (unsigned long)value;
   char text[16];
   snprintf(text, sizeof(text), "%s%lu.%02lu", value < 0 ? "-" : "", magnitude / 100, magnitude % 100);
   return String(text);
+}
+
+const char* state_text(givenergy_lv::TopUpState state) {
+  switch (state) {
+    case givenergy_lv::TopUpState::Charging:
+      return "charging";
+    case givenergy_lv::TopUpState::Holding:
+      return "holding at full";
+    default:
+      return "idle";
+  }
+}
+
+const char* reason_text(givenergy_lv::TopUpReason reason) {
+  switch (reason) {
+    case givenergy_lv::TopUpReason::Schedule:
+      return "schedule";
+    case givenergy_lv::TopUpReason::BatteryRequest:
+      return "battery request";
+    default:
+      return "none";
+  }
 }
 
 // The HR20 bits, from bit 0 up.
@@ -81,9 +110,19 @@ String GivEnergyLvHtmlRenderer::get_status_html() {
       }
     }
     content += any ? "</h4>" : "none</h4>";
+    content += "<h4>Battery asks for a full charge: ";
+    content += battery.topup_requested() ? "yes</h4>" : "no</h4>";
   }
 
-  content += "<h4>Replies: " + String(p.good_replies()) + " good, " + String(p.bad_replies()) + " bad</h4>";
+  content += "<h4>Charge voltage sent: " + tenths(battery.charge_voltage_dV()) + " V</h4>";
+  content += "<h4>Top-up: ";
+  content += battery.topup_charge_paused() ? "charging paused after top-up" : state_text(battery.topup_state());
+  content += "</h4><h4>Top-up reason: ";
+  content += reason_text(battery.topup_reason());
+  content += "</h4><h4>Hours since full: " + String(battery.topup_hours_since_full()) + "</h4>";
+  content += "<h4>Hours until due: ";
+  content += battery.topup_schedule_on() ? String(battery.topup_hours_until_due()) : String("off");
+  content += "</h4><h4>Replies: " + String(p.good_replies()) + " good, " + String(p.bad_replies()) + " bad</h4>";
 
   render_failed = !content.good();
   return content.take();

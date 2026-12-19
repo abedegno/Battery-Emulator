@@ -5,7 +5,7 @@
 
 class GivEnergyLvBattery;
 
-// The status page of a GivEnergy LV battery: what the poller has read.
+// The status page of a GivEnergy LV battery: what the poller has read and the top-up's state.
 // Only numbers and fixed text are rendered. The battery's serial numbers never appear.
 class GivEnergyLvHtmlRenderer : public BatteryHtmlRenderer {
  public:
