@@ -16,6 +16,9 @@
 #include "hw_settings_filter.h"
 #include "index_html.h"
 #include "src/battery/BATTERIES.h"
+#ifndef SMALL_FLASH_DEVICE
+#include "src/battery/GIVENERGY-LV-SETTINGS.h"
+#endif  // SMALL_FLASH_DEVICE
 #include "src/inverter/INVERTERS.h"
 #include "src/shunt/QNHCK2-16.h"
 #include "src/shunt/Shunt.h"
@@ -1300,6 +1303,23 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
   if (var == "GIVSERIAL") {
     return settings.getString("GIVSERIAL");
   }
+
+  // The GivEnergy LV battery's top-up settings, voltages shown in volts with one decimal
+  if (var == "GELVCVL") {
+    return String(givenergy_lv::load_topup_settings(settings).daily_dV / 10.0f, 1);
+  }
+  if (var == "GELVTOPV") {
+    return String(givenergy_lv::load_topup_settings(settings).topup_dV / 10.0f, 1);
+  }
+  if (var == "GELVFCDAYS") {
+    return String(givenergy_lv::load_topup_settings(settings).every_days);
+  }
+  if (var == "GELVHOLDM") {
+    return String(givenergy_lv::load_topup_settings(settings).hold_min);
+  }
+  if (var == "GELVLIMH") {
+    return String(givenergy_lv::load_topup_settings(settings).limit_h);
+  }
 #endif  // SMALL_FLASH_DEVICE
 
   if (var == "INVWDT") {
@@ -1708,6 +1728,50 @@ String qnhck_zero_text(uint16_t zero_mV) {
 #define GIVENERGY_LV_SETTING_HTML ""
 #endif  // SMALL_FLASH_DEVICE
 
+// The page's CSS (data-battery="63") and validateGivEnergyLvBattery name the GivEnergy LV battery by
+// its number, as the page does for every battery type.
+static_assert(static_cast<int>(BatteryType::GivEnergyLv) == 63,
+              "Update the GivEnergy LV battery's number in the settings page CSS and JS");
+
+#ifndef SMALL_FLASH_DEVICE
+// GivEnergy LV battery top-up settings, left out on small flash devices together with the battery
+#define GIVENERGY_LV_BATTERY_SETTING_HTML \
+  R"rawliteral(
+        <div class="if-givenergy-battery">
+          <label>Daily charge voltage (V): </label>
+          <input type='number' name='GELVCVL' value="%GELVCVL%" min="50.0" max="56.9" step="0.1" />
+
+          <label>Top-up charge voltage (V): </label>
+          <input type='number' name='GELVTOPV' value="%GELVTOPV%" min="50.0" max="57.6" step="0.1" />
+
+          <label>Days without a full charge before a top-up (0 for off): </label>
+          <input type='number' name='GELVFCDAYS' value="%GELVFCDAYS%" min="0" max="60" step="1" />
+
+          <label>Minutes to hold at the top-up voltage once full (0 for no hold): </label>
+          <input type='number' name='GELVHOLDM' value="%GELVHOLDM%" min="0" max="240" step="1" />
+
+          <label>Hours after which a top-up ends: </label>
+          <input type='number' name='GELVLIMH' value="%GELVLIMH%" min="1" max="24" step="1" />
+
+          <p style='grid-column: span 2;'>The battery must run firmware 3022: with any other version it is
+          still read, but charging and discharging are blocked until every pack has been updated. The top-up
+          voltage is capped at 57.6 V: just above the pack over-voltage alarm of firmware 3022 (57.5 V), which
+          puts its count at full, and below its pack protection (58.0 V). A top-up also starts
+          whenever the battery asks for a full charge. The battery's own limits set the charge current, except
+          that charging pauses after a top-up, or one that reached its time limit, until the charge voltage is
+          back at the daily voltage or for an hour, whichever is first; the hour bounds the solar lost. The SoC
+          window's maximum (SOC max percentage) must be 100&#37; for the top-up and the full point to work: with
+          a lower maximum, the inverter stops charging before the battery reaches its full point. The SoC shown
+          is the battery's real charge. It can jump by several percent while the battery corrects its own count,
+          mostly near 30&#37;, 80&#37; and the top. Set the SoC window to 0&#37; to 100&#37; to use the whole
+          pack: the battery's own limits end discharge at about 3&#37;. To keep GivEnergy's original margin, set
+          SOC min percentage to 15&#37; (BE and BI packs), 9&#37; (BG) or 4&#37; (BY).</p>
+        </div>
+)rawliteral"
+#else
+#define GIVENERGY_LV_BATTERY_SETTING_HTML ""
+#endif  // SMALL_FLASH_DEVICE
+
 #define SYSLOG_SETTING_HTML \
   R"rawliteral(
         <label>General logging to syslog server: </label>
@@ -1971,6 +2035,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
       display: contents;
     }
 
+    form .if-givenergy-battery { display: none; }
+    form[data-battery="63"] .if-givenergy-battery {
+      display: contents;
+    }
+
     form .if-tesla { display: none; }
     form[data-battery="32"] .if-tesla, form[data-battery="33"] .if-tesla {
       display: contents;
@@ -2230,6 +2299,23 @@ String qnhck_zero_text(uint16_t zero_mV) {
     return true;
   }
 
+  //The GivEnergy LV battery's top-up voltage must not be below its daily voltage. The save handler
+  //checks it again.
+  function validateGivEnergyLvBattery() {
+    const battType = document.querySelector('select[name="battery"]'); //63 = BatteryType::GivEnergyLv
+    if (!battType || battType.value !== '63') {
+      return true;
+    }
+    const daily = document.querySelector('input[name="GELVCVL"]');
+    const topup = document.querySelector('input[name="GELVTOPV"]');
+    if (daily && topup && +topup.value < +daily.value) {
+      alert('The top-up charge voltage must not be below the daily charge voltage.');
+      topup.focus();
+      return false;
+    }
+    return true;
+  }
+
   //An LBC latches its balancing strategy as it powers up, so a change to one is inert until the
   //BMS is reset. Offer to do that right away rather than leaving the setting saved but not in
   //effect. The reset restarts every pack, so one question covers the strategies of all three.
@@ -2258,7 +2344,7 @@ String qnhck_zero_text(uint16_t zero_mV) {
   </script>
 
 <div style='background-color: #404E47; padding: 10px; margin-bottom: 10px; border-radius: 50px'>
-        <form action='saveSettings' method='post' onsubmit='return validateWebAuthPassword() && validateBatteryInterfaces() && confirmBmsRestart()'>
+        <form action='saveSettings' method='post' onsubmit='return validateWebAuthPassword() && validateBatteryInterfaces() && validateGivEnergyLvBattery() && confirmBmsRestart()'>
 
         <div style='grid-column: span 2; text-align: center; padding-top: 10px;' class="%SAVEDCLASS%">
           <p>Settings saved. Reboot to take the new settings into use.<p> <button type='button' onclick='askReboot()'>Reboot</button>
@@ -2395,6 +2481,7 @@ String qnhck_zero_text(uint16_t zero_mV) {
           <input type='number' name='DALYPWR0C' value="%DALYPWR0C%"
           min="0" max="100000" step="1" />
         </div>
+)rawliteral" GIVENERGY_LV_BATTERY_SETTING_HTML R"rawliteral(
 
         <div class="if-tesla">
           <label for='digitalhvil'>Digital HVIL (2024+): </label>

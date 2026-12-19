@@ -7,9 +7,10 @@
 #include "GIVENERGY-LV-POLLER.h"
 
 // Turns what the poller has read from a GivEnergy LV battery into the datalayer's fields. The
-// current limits come from the battery itself (HR26 and HR27), with one exception: both are 0 until
-// every pack in the stack has been read and found on firmware 3022 (see StackCheck). Nothing here
-// adds a derating of its own.
+// current limits come from the battery itself (HR26 and HR27), with two exceptions: both are 0 until
+// every pack in the stack has been read and found on firmware 3022 (see StackCheck), and the charge
+// limit is 0 during the top-up controller's pause after a top-up (TopUp::charge_paused). Nothing
+// here adds a derating of its own.
 namespace givenergy_lv {
 
 // The only firmware the battery type runs with. Batteries on any other version must be updated.
@@ -28,7 +29,7 @@ constexpr uint16_t ALARM_OVER_CURRENT = 0x0001, ALARM_SHORT_CIRCUIT = 0x0002, AL
 constexpr uint16_t STATUS_DISCHARGE_SWITCH = 0x0040, STATUS_CHARGE_SWITCH = 0x0080;
 
 // The state of charge reads no higher than this until the battery reports full (see FullRule).
-// The inverter stops charging at 100 %, so without the cap a charge could never reach full.
+// The inverter stops charging at 100 %, so without the cap a top-up could never reach full.
 constexpr uint16_t SOC_CAP_UNTIL_FULL_PPTT = 9900;
 
 // Bit 0 of block 2 byte 32, the high byte of the word there: the pack's own full latch.
@@ -41,8 +42,8 @@ constexpr uint16_t FULL_CELL_MV = 3600;
 // bit is set, or its remaining capacity has reached its full capacity with its highest cell above
 // FULL_CELL_MV.
 bool pack_full(const PackState& pack);
-// True when every present pack is fully read and at full, and there is at least one, so a stack
-// is full only once its last pack is full.
+// True when every present pack is fully read and at full, and there is at least one. In a stack
+// the hold of a top-up then starts only once the last pack is full.
 bool every_pack_full(const Poller& p);
 
 // What the battery reports as full, and when HR20 bit 2 means a protection hold instead.
@@ -108,8 +109,9 @@ struct StackCheck {
 StackCheck check_stack(const Poller& p);
 
 // Fills battery from the poller. charge_voltage_dV goes out as max_design_voltage_dV, which the
-// inverter protocols send as the charge voltage; the battery itself reports none. Until
-// check_stack(p).ready(), both current limits are 0 and full is not reported. Until every pack has
+// inverter protocols send as the charge voltage; the battery itself reports none. charge_paused
+// sets the charge current limit to 0 (see TopUp::charge_paused). Until check_stack(p).ready(), both
+// current limits are 0 and full is not reported. Until every pack has
 // been read (StackCheck::all_read), no pack figures are used: the state of charge is HR21, the
 // current HR23 and the temperature HR24. After that the state of charge is the packs' remaining
 // capacity over their full capacity (block 2). full comes from FullRule: it sets bms_reports_full
@@ -118,7 +120,7 @@ StackCheck check_stack(const Poller& p);
 // Unsupported and cleared once it is Supported. Returns the stack's full capacity in Wh, or 0 until
 // every pack has been read; the battery class writes it to total_capacity_Wh.
 uint32_t map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
-                          const FullSignal& full = FullSignal());
+                          bool charge_paused = false, const FullSignal& full = FullSignal());
 
 }  // namespace givenergy_lv
 

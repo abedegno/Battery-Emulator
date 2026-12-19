@@ -33,6 +33,7 @@
 #include "GEELY-SEA-BATTERY.h"
 #ifndef SMALL_FLASH_DEVICE  // As a new integration, left out of the small flash devices
 #include "GIVENERGY-LV-BATTERY.h"
+#include "GIVENERGY-LV-SETTINGS.h"
 #endif  // SMALL_FLASH_DEVICE
 #include "GROWATT-HV-ARK-BATTERY.h"
 #include "GROWATT-LV-BATTERY.h"
@@ -745,6 +746,10 @@ int user_selected_daly_power_per_dV = 50;
 int user_selected_daly_power_per_dV_start = 20;
 int user_selected_daly_power_per_degree_C = 60;
 int user_selected_daly_power_at_0_degree_C = 800;
+#ifndef SMALL_FLASH_DEVICE
+/* User-selected GivEnergy LV battery settings */
+givenergy_lv::TopUpSettings user_selected_givenergy_lv_topup;
+#endif  // SMALL_FLASH_DEVICE
 /* User-selected EGMP+others settings */
 bool user_selected_use_estimated_SOC = false;
 bool user_selected_use_estimated_charge_limits = false;

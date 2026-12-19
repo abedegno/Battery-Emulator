@@ -151,7 +151,7 @@ StackCheck check_stack(const Poller& p) {
 }
 
 uint32_t map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint16_t charge_voltage_dV,
-                          const FullSignal& full) {
+                          bool charge_paused, const FullSignal& full) {
   battery.info.chemistry = battery_chemistry_enum::LFP;
   if (p.holding_good_ms() == 0) {
     return 0;  // nothing read yet, so the datalayer keeps its defaults
@@ -164,7 +164,7 @@ uint32_t map_to_datalayer(const Poller& p, DATALAYER_BATTERY_TYPE& battery, uint
   // Both directions stay blocked until every pack has been read and found on 3022.
   const StackCheck stack = check_stack(p);
   const bool ready = stack.ready();
-  battery.status.max_charge_current_dA = ready ? hr.charge_limit_cA / 10 : 0;
+  battery.status.max_charge_current_dA = ready && !charge_paused ? hr.charge_limit_cA / 10 : 0;
   battery.status.max_discharge_current_dA = ready ? hr.discharge_limit_cA / 10 : 0;
   // The safety layer zeroes the current limits whenever the power limits are 0, so set both.
   battery.status.max_charge_power_W =

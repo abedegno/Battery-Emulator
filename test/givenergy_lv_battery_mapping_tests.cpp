@@ -152,6 +152,17 @@ TEST(GivEnergyLvMapping, ChargeAndDischargeLimitsAreSeparate) {
   EXPECT_EQ(m.battery.status.max_discharge_current_dA, 800);
 }
 
+TEST(GivEnergyLvMapping, ChargePauseZeroesOnlyTheChargeLimit) {
+  Poller p;
+  run(p, holding_snapshot(), {pack_snapshot(0, 3300)});
+  DATALAYER_BATTERY_TYPE battery;
+  givenergy_lv::map_to_datalayer(p, battery, 565, true);
+  EXPECT_EQ(battery.status.max_charge_current_dA, 0);
+  EXPECT_EQ(battery.status.max_charge_power_W, 0u);
+  EXPECT_EQ(battery.status.max_discharge_current_dA, 800);
+  EXPECT_EQ(battery.info.max_design_voltage_dV, 565);
+}
+
 TEST(GivEnergyLvMapping, SohCappedAt100) {
   Snapshot pack = pack_snapshot(0, 3300);
   pack.full_capacity_cAh = 20000;
@@ -193,7 +204,7 @@ TEST(GivEnergyLvMapping, FullComesFromTheFullRuleAndEmptyFromHr20Bit3) {
   EXPECT_FALSE(bit2.battery.status.bms_reports_full);
   givenergy_lv::FullSignal full;
   full.full = true;
-  givenergy_lv::map_to_datalayer(bit2.poller, bit2.battery, 560, full);
+  givenergy_lv::map_to_datalayer(bit2.poller, bit2.battery, 560, false, full);
   EXPECT_TRUE(bit2.battery.status.bms_reports_full);
   EXPECT_FALSE(bit2.battery.status.bms_reports_empty);
 
@@ -239,7 +250,7 @@ TEST(GivEnergyLvMapping, StateOfChargeHeldAt99UntilFull) {
   EXPECT_EQ(m.battery.status.real_soc, 9900);
   givenergy_lv::FullSignal full;
   full.full = true;
-  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, full);
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, full);
   EXPECT_EQ(m.battery.status.real_soc, 10000);
   givenergy_lv::map_to_datalayer(m.poller, m.battery, 560);
   EXPECT_EQ(m.battery.status.real_soc, 9900);
@@ -248,7 +259,7 @@ TEST(GivEnergyLvMapping, StateOfChargeHeldAt99UntilFull) {
   EXPECT_EQ(at99.battery.status.real_soc, 9900);
   Mapped at98(holding, {pack_at(16000, 15680)});  // 98.00 %: below the cap, full still gives 100 %
   EXPECT_EQ(at98.battery.status.real_soc, 9800);
-  givenergy_lv::map_to_datalayer(at98.poller, at98.battery, 560, full);
+  givenergy_lv::map_to_datalayer(at98.poller, at98.battery, 560, false, full);
   EXPECT_EQ(at98.battery.status.real_soc, 10000);
 }
 
@@ -261,7 +272,7 @@ TEST(GivEnergyLvMapping, StateOfChargeRemainingAboveFullIsClamped) {
   EXPECT_EQ(m.battery.status.real_soc, 9900);
   givenergy_lv::FullSignal full;
   full.full = true;
-  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, full);
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, full);
   EXPECT_EQ(m.battery.status.real_soc, 10000);
 }
 
@@ -278,7 +289,7 @@ TEST(GivEnergyLvMapping, StateOfChargeFallsBackToHr21WithoutFullCapacity) {
   EXPECT_EQ(high.battery.status.real_soc, 9900);
   givenergy_lv::FullSignal full;
   full.full = true;
-  givenergy_lv::map_to_datalayer(high.poller, high.battery, 560, full);
+  givenergy_lv::map_to_datalayer(high.poller, high.battery, 560, false, full);
   EXPECT_EQ(high.battery.status.real_soc, 10000);
 }
 
@@ -291,7 +302,7 @@ TEST(GivEnergyLvMapping, ProtectionHoldRaisesCautionWithBit2) {
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
   givenergy_lv::FullSignal hold;
   hold.protection_hold = true;
-  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, hold);
+  givenergy_lv::map_to_datalayer(m.poller, m.battery, 560, false, hold);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_ACTIVE);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->data, 0x04);
   EXPECT_FALSE(m.battery.status.bms_reports_full);
@@ -563,7 +574,7 @@ TEST(GivEnergyLvMapping, PartlyReadStackIsNeverFull) {
   givenergy_lv::FullSignal full;
   full.full = true;
   DATALAYER_BATTERY_TYPE b;
-  givenergy_lv::map_to_datalayer(p, b, 560, full);
+  givenergy_lv::map_to_datalayer(p, b, 560, false, full);
   EXPECT_FALSE(b.status.bms_reports_full);
   EXPECT_LE(b.status.real_soc, givenergy_lv::SOC_CAP_UNTIL_FULL_PPTT);
 }
@@ -712,7 +723,7 @@ TEST(GivEnergyLvFullRule, CountAtFullWithLowCellsIsNotFull) {
   EXPECT_FALSE(givenergy_lv::pack_full(stack.poller.pack(1)));
   EXPECT_FALSE(stack.full());
   DATALAYER_BATTERY_TYPE battery;
-  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, stack.rule.signal());
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
   EXPECT_EQ(battery.status.real_soc, 9900);
   EXPECT_FALSE(battery.status.bms_reports_full);
 }
@@ -774,8 +785,8 @@ TEST(GivEnergyLvFullRule, Hr20Bit2WithBothSwitchesClosedForAMinuteIsFull) {
   EXPECT_FALSE(stack.full());
 }
 
-// In a stack full needs every pack present and read to be at full, so the stack is full at the last
-// pack's latch.
+// In a stack full needs every pack present and read to be at full, so a top-up's hold starts at
+// the last pack's latch.
 TEST(GivEnergyLvFullRule, EveryPackMustBeFull) {
   RuleStack stack(2);
   stack.run_from_first_reply(70000);  // past the first scan, so both packs are read
@@ -850,18 +861,18 @@ TEST(GivEnergyLvFullRule, MappingFollowsTheRule) {
   stack.packs[0].remaining_cAh = stack.packs[0].full_capacity_cAh - 10;  // 99.93 %
   stack.run_from_first_reply(70000);
   DATALAYER_BATTERY_TYPE battery;
-  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, stack.rule.signal());
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
   EXPECT_EQ(battery.status.real_soc, 9900);
   EXPECT_FALSE(battery.status.bms_reports_full);
   stack.holding.alarms = 0x04;
   stack.run_ms(65000);
-  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, stack.rule.signal());
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
   EXPECT_EQ(battery.status.real_soc, 10000);
   EXPECT_TRUE(battery.status.bms_reports_full);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_INACTIVE);
   stack.holding.status = 0x008F;  // the discharge switch held open
   stack.run_ms(3000);
-  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, stack.rule.signal());
+  givenergy_lv::map_to_datalayer(stack.poller, battery, 576, false, stack.rule.signal());
   EXPECT_EQ(battery.status.real_soc, 9900);
   EXPECT_FALSE(battery.status.bms_reports_full);
   EXPECT_EQ(get_event_pointer(EVENT_BATTERY_CAUTION)->state, EVENT_STATE_ACTIVE);

@@ -296,6 +296,9 @@ void init_events(void) {
   events.entries[EVENT_GPIO_NOT_DEFINED].level = EVENT_LEVEL_ERROR;
   events.entries[EVENT_INVERTER_REBOOT_DECLINED].level = EVENT_LEVEL_WARNING;
   set_battery_event_level(EVENT_BATTERY_FIRMWARE_UNSUPPORTED, EVENT_LEVEL_ERROR);
+  set_battery_event_level(EVENT_TOPUP_START, EVENT_LEVEL_INFO);
+  set_battery_event_level(EVENT_TOPUP_END, EVENT_LEVEL_INFO);
+  set_battery_event_level(EVENT_TOPUP_TIMEOUT, EVENT_LEVEL_WARNING);
 }
 
 void set_event(EVENTS_ENUM_TYPE event, int16_t data) {
@@ -321,6 +324,11 @@ static_assert(EVENT_CELL_OVER_VOLTAGE_BAT2 == EVENT_CELL_OVER_VOLTAGE + 1 &&
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert(EVENT_BATTERY2_FIRMWARE_UNSUPPORTED == EVENT_BATTERY_FIRMWARE_UNSUPPORTED + 1 &&
                   EVENT_BATTERY3_FIRMWARE_UNSUPPORTED == EVENT_BATTERY_FIRMWARE_UNSUPPORTED + 2,
+              "Per-battery event variants must stay contiguous and in 1,2,3 order");
+static_assert(EVENT_TOPUP_START_BAT2 == EVENT_TOPUP_START + 1 && EVENT_TOPUP_START_BAT3 == EVENT_TOPUP_START + 2 &&
+                  EVENT_TOPUP_END_BAT2 == EVENT_TOPUP_END + 1 && EVENT_TOPUP_END_BAT3 == EVENT_TOPUP_END + 2 &&
+                  EVENT_TOPUP_TIMEOUT_BAT2 == EVENT_TOPUP_TIMEOUT + 1 &&
+                  EVENT_TOPUP_TIMEOUT_BAT3 == EVENT_TOPUP_TIMEOUT + 2,
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert((EVENT_CAN_BATTERY3_MISSING - EVENT_BATTERY_FUSE + 1) % 3 == 0,
               "The per-battery event block must consist of whole 1,2,3 triplets");
@@ -588,6 +596,16 @@ static String get_event_base_message(EVENTS_ENUM_TYPE event) {
     case EVENT_BATTERY_FIRMWARE_UNSUPPORTED:
       return "The battery's firmware must be updated to version 3022. Until every pack reads 3022, the "
              "battery is still read but charging and discharging are blocked.";
+    case EVENT_TOPUP_START:
+      return "Top-up charge started: the charge voltage is raised so that the battery reaches its full point "
+             "and resets its state of charge.";
+    case EVENT_TOPUP_END:
+      return "Top-up charge finished: the battery reached full and was held there. The charge voltage steps "
+             "back down.";
+    case EVENT_TOPUP_TIMEOUT:
+      return "Top-up charge stopped at its time limit before the battery reached full. Charging pauses while "
+             "the charge voltage steps back down, and the top-up is tried again in 24 hours. Check that the "
+             "inverter is allowed to charge the battery.";
     case EVENT_NO_ENABLE_DETECTED:
       return "Inverter Enable line has not been active for a long time. Check Wiring!";
     case EVENT_CELL_CRITICAL_UNDER_VOLTAGE:
