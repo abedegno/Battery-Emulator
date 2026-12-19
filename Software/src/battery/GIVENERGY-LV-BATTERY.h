@@ -1,0 +1,62 @@
+#ifndef GIVENERGY_LV_BATTERY_H
+#define GIVENERGY_LV_BATTERY_H
+
+#include <stdint.h>
+
+#include "GIVENERGY-LV-HTML.h"
+#include "GIVENERGY-LV-MAPPING.h"
+#include "GIVENERGY-LV-POLLER.h"
+#include "RS485Battery.h"
+
+// A GivEnergy LV battery, or a stack of up to five packs, read over its RS485 link on Serial2. The
+// packs are read at device addresses 1 to 5, so a sixth pack is not seen. It only ever sends read
+// requests, so it never changes anything in the battery. The current limits it reports come from
+// the battery itself, except that both are 0 until every pack has been read and found on firmware
+// 3022, which is required. The charge voltage sent is a fixed 55.2 V. The battery switches its own
+// MOSFETs.
+//
+// The 60 second pack scan was taken from givbridge (open-giv/givbridge, MIT licence), with thanks.
+class GivEnergyLvBattery : public RS485Battery {
+ public:
+  GivEnergyLvBattery() = default;
+  // The status page renderer holds a reference to its battery, so a copy would point at the wrong one.
+  GivEnergyLvBattery(const GivEnergyLvBattery&) = delete;
+  GivEnergyLvBattery& operator=(const GivEnergyLvBattery&) = delete;
+
+  void setup() override;
+  void update_values() override;
+  void transmit_rs485(unsigned long now_ms) override;
+  void receive() override;
+  // Not "via RS485": that is the name of inverter type 27, which makes the emulator act as one.
+  static constexpr const char* Name = "GivEnergy LV battery polled over RS485";
+  BatteryHtmlRenderer& get_status_renderer() override { return renderer; }
+
+  // True while the battery reports full (see givenergy_lv::FullRule).
+  bool reports_full() const { return full_rule.full(); }
+  // What the poller has read, for the status page.
+  const givenergy_lv::Poller& poller_state() const { return poller; }
+
+ private:
+  // The battery protects a cell above 3700 mV and below 2200 mV. These limits sit one step beyond
+  // that, so Battery-Emulator's checks (cell max >= limit, cell min <= limit) never act before the
+  // battery does. They also keep the datalayer's 3700 mV starting values from raising a cell event
+  // before the first pack has been read. No cell imbalance protection is known for the battery,
+  // so the deviation allowed is wide enough not to act first.
+  static constexpr uint16_t MAX_CELL_VOLTAGE_MV = 3701;
+  static constexpr uint16_t MIN_CELL_VOLTAGE_MV = 2199;
+  static constexpr uint16_t MAX_CELL_DEVIATION_MV = 500;
+  // 55.2 V, the charge voltage sent to the inverter.
+  static constexpr uint16_t CHARGE_VOLTAGE_DV = 552;
+
+  givenergy_lv::Poller poller;
+  // The one full signal for bms_reports_full and the state of charge cap.
+  givenergy_lv::FullRule full_rule;
+  // False when rs485_begin failed: the module then never reads or writes Serial2.
+  bool port_ready = false;
+  // The alive counter is refreshed only by a new good holding reply, so the state of charge,
+  // voltage and limits cannot freeze while block reads alone still succeed.
+  unsigned long holding_good_seen_ms = 0;
+  GivEnergyLvHtmlRenderer renderer{*this};
+};
+
+#endif

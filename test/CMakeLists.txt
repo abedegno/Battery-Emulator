@@ -178,6 +178,10 @@ add_executable(tests
     ../Software/src/battery/THINK-BATTERY.cpp
     ../Software/src/battery/THUNDERSTRUCK-BMS.cpp
     ../Software/src/battery/GEELY-SEA-BATTERY.cpp
+    ../Software/src/battery/GIVENERGY-LV-BATTERY.cpp
+    ../Software/src/battery/GIVENERGY-LV-HTML.cpp
+    ../Software/src/battery/GIVENERGY-LV-MAPPING.cpp
+    ../Software/src/battery/GIVENERGY-LV-POLLER.cpp
     ../Software/src/battery/UdsCanBattery.cpp
     ../Software/src/battery/VOLVO-SPA-BATTERY.cpp
     ../Software/src/battery/VOLVO-SPA-HYBRID-BATTERY.cpp

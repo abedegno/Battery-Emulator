@@ -295,6 +295,7 @@ void init_events(void) {
   events.entries[EVENT_GPIO_CONFLICT].level = EVENT_LEVEL_ERROR;
   events.entries[EVENT_GPIO_NOT_DEFINED].level = EVENT_LEVEL_ERROR;
   events.entries[EVENT_INVERTER_REBOOT_DECLINED].level = EVENT_LEVEL_WARNING;
+  set_battery_event_level(EVENT_BATTERY_FIRMWARE_UNSUPPORTED, EVENT_LEVEL_ERROR);
 }
 
 void set_event(EVENTS_ENUM_TYPE event, int16_t data) {
@@ -317,6 +318,9 @@ static_assert(EVENT_BATTERY2_TEMP_DEVIATION_HIGH == EVENT_BATTERY_TEMP_DEVIATION
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert(EVENT_CELL_OVER_VOLTAGE_BAT2 == EVENT_CELL_OVER_VOLTAGE + 1 &&
                   EVENT_CELL_OVER_VOLTAGE_BAT3 == EVENT_CELL_OVER_VOLTAGE + 2,
+              "Per-battery event variants must stay contiguous and in 1,2,3 order");
+static_assert(EVENT_BATTERY2_FIRMWARE_UNSUPPORTED == EVENT_BATTERY_FIRMWARE_UNSUPPORTED + 1 &&
+                  EVENT_BATTERY3_FIRMWARE_UNSUPPORTED == EVENT_BATTERY_FIRMWARE_UNSUPPORTED + 2,
               "Per-battery event variants must stay contiguous and in 1,2,3 order");
 static_assert((EVENT_CAN_BATTERY3_MISSING - EVENT_BATTERY_FUSE + 1) % 3 == 0,
               "The per-battery event block must consist of whole 1,2,3 triplets");
@@ -581,6 +585,9 @@ static String get_event_base_message(EVENTS_ENUM_TYPE event) {
     case EVENT_INVERTER_REBOOT_DECLINED:
       return "Inverter asked the emulator to restart, but the request was declined. "
              "Enable 'Accept reboot command from inverter' in the settings if you want to allow it next time.";
+    case EVENT_BATTERY_FIRMWARE_UNSUPPORTED:
+      return "The battery's firmware must be updated to version 3022. Until every pack reads 3022, the "
+             "battery is still read but charging and discharging are blocked.";
     case EVENT_NO_ENABLE_DETECTED:
       return "Inverter Enable line has not been active for a long time. Check Wiring!";
     case EVENT_CELL_CRITICAL_UNDER_VOLTAGE:
